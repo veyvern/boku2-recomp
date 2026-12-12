@@ -24,6 +24,8 @@ For the next controller-version query, [PS2Tek](https://israpps.github.io/ps2tek
 
 For the `EESYNC` handoff, the [PS2Dev reboot discussion](https://forums.ps2dev.org/viewtopic.php?t=11991) distinguishes reset completion from recreating the SIF RPC connection. [PS2SDK's EESYNC](https://github.com/ps2dev/ps2sdk/blob/f59ffda0353e847c113978693cf4bce13bf6c22b/iop/system/eesync/src/eesync.c#L44-L98) has an optional ROM-file sizing step before it registers its post-boot callback. This provides a hypothesis for the native unknown-device log; check the exact disc module's path and callback registration before deciding whether a ROM device is required.
 
+For SIF readiness after reboot, the [PS2Dev SIF register discussion](https://lukasz.dk/mirror/forums.ps2dev.org/viewtopicf38d.html?t=5172) identifies IOP `0xBD000030` as the shared SMFLAG register. In pinned PS2SDK, [SIFMAN](https://github.com/ps2dev/ps2sdk/blob/f59ffda0353e847c113978693cf4bce13bf6c22b/iop/system/sifman/src/sifman.c#L139-L147) raises SIFINIT, and [SIFCMD](https://github.com/ps2dev/ps2sdk/blob/f59ffda0353e847c113978693cf4bce13bf6c22b/iop/system/sifcmd/src/sifcmd.c#L146-L163) publishes the mailbox before its init function raises CMDINIT. These are candidate owners to check against the exact disc boot, not a reason to set all readiness bits at once.
+
 ### Tools for the next verification steps
 
 - [romman](https://github.com/israpps/romman) can list the contents of an IOPRP image independently of our parser. Use it to cross-check member names and sizes; it cannot establish effective startup order. The upstream GitHub release endpoint did not list a release, so check the build requirements before adopting it on Windows.

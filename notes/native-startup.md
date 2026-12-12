@@ -123,3 +123,17 @@ Residency did not prove command behavior. The first missing result is the eight-
 Apply [`ps2recomp-iop-cdvd-clock.patch`](../patches/ps2recomp-iop-cdvd-clock.patch) after the SREADY patch. It reuses the existing clock packer for SCMD `0x08`. The focused regression failed before the fix and passed afterward. In the ordered pilot, `CDVDMAN` drained eight bytes and SREADY returned to `0x40`. The byte layout matches the reference protocol; the patch retains the runtime's host-local clock, and timezone parity was not checked. Evidence: `reboot-pilot/cdvd-clock/clock.stderr.log:48–90`.
 
 Apply [`ps2recomp-iop-cdvd-version.patch`](../patches/ps2recomp-iop-cdvd-version.patch) next. SCMD `0x03` with input `0x00` returns `03 06 02 00`, matching the local PCSX2 `.mec` and log. The focused regression failed on the clock-only baseline and passed with the patch, including invalid input and FIFO reset checks. The ordered pilot drained the RTC and version replies and reached `EESYNC` with `BOOTEND` clear. After `FILEIO`, the log reported an unknown device before `EESYNC` returned resident. The device and whether it affects post-boot callback registration have not yet been verified. Evidence: `reboot-pilot/cdvd-version/version.stderr.log:48–98`.
+
+### EESYNC post-boot handoff
+
+The original `EESYNC` opened `rom0:SECRMAN` read-only and got `-19` from the runtime's IOMAN. It still called `loadcore:20` with a callback at module offset `+0x80`, priority `2`, no status pointer, and its module GP. The current import returns zero without retaining the callback. The callback itself calls `sifman:24` with `0x00040000`, the `BOOTEND` bit; the current HLE import does not propagate that flag. The ROM open failure did not prevent `EESYNC` from requesting callback registration. Evidence: `reboot-pilot/eesync-evidence/cpu.stderr.log:90–106`.
+
+A scratch build retained and dispatched the callback at successful boot completion with its original GP. The focused regression passed for deferred and one-shot dispatch, saved GP and arguments, EE clear writes, failed boot, and reset discard; it failed when guest callback dispatch was disabled. The native title read `BOOTEND` at `0x00218F38` and advanced to the CMDINIT wait at `0x00219C58`. SMFLAG was `0x00040000` in that native title run, versus `0x00050000` on the PS2 reference. The standalone pilot retained an earlier CMDINIT bit and reported `0x00060000`, which is not a title comparison.
+
+The change is scratch-only because it depends on the ordered loader pilot. Evidence and replayable diff: `reboot-pilot/postboot/{title-queue.stderr.log,standalone-ordered.log,postboot.scratch.patch}`. The next check is to identify which boot stages own `SIFINIT` (`0x10000`) and `CMDINIT` (`0x20000`) before making the handoff a production path.
+
+### Reference calls after BOOTEND
+
+A PCSX2 replay of the reference checkpoint naturally reached the wait-loop fall-through at `0x0022FAC8`. The title cleared EE word `0x00288FD8`, rebuilt SIFCMD/RPC, and sent command `0x80000002` with option `0` (20 bytes) and option `1` (16 bytes). It then attempted the Heap bind twice (SID `0x80000003`, command `0x80000009`, 64-byte packet).
+
+The next two completed calls were disc `CDVDFSV` Init (SID `0x80000592`, function `0`, 4-byte request and 16-byte reply) and GetDiskType (SID `0x80000593`, function `3`, no request data and a 4-byte reply). Both ran before any observed EE LOADFILE call. Reply payloads and the first module path were not captured. Local evidence: `post-bootend-pass/trace.md` under the PCSX2 scratch root.
