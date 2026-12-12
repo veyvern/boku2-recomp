@@ -1,0 +1,439 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_subsystem.h b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+index 7c788cc..f499b23 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_subsystem.h
++++ b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+@@ -34,7 +34,7 @@ namespace ps2x::iop
+         [[nodiscard]] bool canBindRpc(uint32_t sid) const noexcept;
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);
+         [[nodiscard]] uint32_t sifCommandAddress();
+-        void enableColdBootHeap();
++        void enableColdBootServices();
+         void onSifTransfer(const SifTransfer &transfer);
+ 
+         // Physical IOP RAM access shared by the emulator, SIF DMA, and HLE services. Addresses are IOP addresses.
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index 8589e09..ec0bc8c 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -205,6 +205,18 @@ namespace ps2x::iop::detail
+             imageHandle = 0u;
+         }
+ 
++        uint32_t init(uint32_t mode)
++        {
++            initialized = mode != kCdvdInitExit;
++            if (initialized)
++            {
++                callback = {};
++                completionCallback.reset();
++            }
++            lastError = kCdvdErrorNone;
++            return 1u;
++        }
++
+         bool dispatchImport(uint16_t ordinal, IopCpuState &cpu)
+         {
+             const uint32_t a0 = cpu.gpr[4];
+@@ -214,14 +226,7 @@ namespace ps2x::iop::detail
+             switch (ordinal)
+             {
+             case 4: // sceCdInit
+-                initialized = a0 != kCdvdInitExit;
+-                if (initialized)
+-                {
+-                    callback = {};
+-                    completionCallback.reset();
+-                }
+-                lastError = kCdvdErrorNone;
+-                cpu.gpr[2] = 1u;
++                cpu.gpr[2] = init(a0);
+                 return true;
+ 
+             case 5: // sceCdStandby
+@@ -765,6 +770,11 @@ namespace ps2x::iop::detail
+ 
+     IopCdvd::~IopCdvd() = default;
+ 
++    uint32_t IopCdvd::init(uint32_t mode)
++    {
++        return m_impl->init(mode);
++    }
++
+     void IopCdvd::reset() noexcept
+     {
+         m_impl->reset();
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.h b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+index 2ca6048..4a66aac 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.h
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+@@ -32,6 +32,7 @@ namespace ps2x::iop::detail
+         IopCdvd &operator=(const IopCdvd &) = delete;
+ 
+         void reset() noexcept;
++        uint32_t init(uint32_t mode);
+ 
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] std::optional<CompletionCallback> takeCompletionCallback() noexcept;
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 5edc3b4..f2370ec 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -952,14 +952,14 @@ namespace ps2x::iop::detail
+         return m_impl->rpc.sifCommandAddress();
+     }
+ 
+-    void IopEmulator::enableColdBootHeap()
++    void IopEmulator::enableColdBootServices()
+     {
+-        m_impl->rpc.enableColdBootHeap();
++        m_impl->rpc.enableColdBootServices();
+     }
+ 
+     void IopEmulator::onSifTransfer(const SifTransfer &transfer)
+     {
+-        m_impl->rpc.onSifTransfer(transfer);
++        m_impl->rpc.onSifTransfer(transfer, m_impl->cdvd);
+     }
+ 
+     uint32_t IopEmulator::allocateMemory(uint32_t size, uint32_t alignment)
+diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
+index 4800271..1ecbf87 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.h
++++ b/ps2xIOP/src/emulator/iop_emulator.h
+@@ -29,7 +29,7 @@ namespace ps2x::iop::detail
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);
+         [[nodiscard]] bool hasRpcServer(uint32_t sid) const noexcept;
+         [[nodiscard]] uint32_t sifCommandAddress();
+-        void enableColdBootHeap();
++        void enableColdBootServices();
+         void onSifTransfer(const SifTransfer &transfer);
+ 
+         [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index 05eaeaa..078458f 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -3,6 +3,7 @@
+ #include "../core/iop_cpu.h"
+ #include "../core/iop_kernel.h"
+ #include "../core/iop_memory.h"
++#include "../imports/iop_cdvd.h"
+ #include "ps2x/iop/iop_host.h"
+ 
+ #include <algorithm>
+@@ -16,6 +17,7 @@ namespace ps2x::iop::detail
+     namespace
+     {
+         constexpr uint32_t kIopHeapSid = 0x80000003u;
++        constexpr uint32_t kCdvdInitSid = 0x80000592u;
+     }
+ 
+     IopRpcBridge::IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept
+@@ -32,9 +34,16 @@ namespace ps2x::iop::detail
+         m_sifInitialized = false;
+     }
+ 
+-    void IopRpcBridge::enableColdBootHeap()
++    void IopRpcBridge::enableColdBootServices()
+     {
+-        if (m_servers.contains(kIopHeapSid))
++        // shortcut: Heap is bind-only until its cold-boot calls are needed.
++        registerColdBootServer(kIopHeapSid);
++        registerColdBootServer(kCdvdInitSid);
++    }
++
++    void IopRpcBridge::registerColdBootServer(uint32_t sid)
++    {
++        if (m_servers.contains(sid))
+             return;
+ 
+         constexpr uint32_t kDescriptorSize = 0x50u;
+@@ -45,10 +54,10 @@ namespace ps2x::iop::detail
+ 
+         const uint32_t buffer = descriptor + kDescriptorSize;
+         (void)m_memory.zeroRam(descriptor, kDescriptorSize + kRequestSize);
+-        m_memory.write32(descriptor, kIopHeapSid);
++        m_memory.write32(descriptor, sid);
+         m_memory.write32(descriptor + 8u, buffer);
+-        // shortcut: only advertise the cold-boot server until its heap calls are implemented.
+-        m_servers.emplace(kIopHeapSid, RpcServer{kIopHeapSid, descriptor, 0u, 0u, buffer});
++        m_servers.emplace(sid, RpcServer{
++            .sid = sid, .serverData = descriptor, .buffer = buffer, .coldBoot = true});
+     }
+ 
+     bool IopRpcBridge::dispatchSifManImport(uint16_t ordinal, IopCpuState &cpu)
+@@ -370,12 +379,13 @@ namespace ps2x::iop::detail
+         return m_sifCommandAddress;
+     }
+ 
+-    void IopRpcBridge::onSifTransfer(const SifTransfer &transfer)
++    void IopRpcBridge::onSifTransfer(const SifTransfer &transfer, IopCdvd &cdvd)
+     {
+         constexpr uint32_t kInitCmd = 0x80000002u;
+         constexpr uint32_t kSetSreg = 0x80000001u;
+         constexpr uint32_t kRpcEnd = 0x80000008u;
+         constexpr uint32_t kRpcBind = 0x80000009u;
++        constexpr uint32_t kRpcCall = 0x8000000Au;
+         constexpr uint32_t kRpcPacketSize = 64u;
+         if (transfer.kind != SifTransferKind::SetDma || transfer.phase != SifTransferPhase::AfterCopy ||
+             m_sifCommandAddress == 0u || IopMemory::physicalAddress(transfer.destinationAddress) != m_sifCommandAddress ||
+@@ -387,19 +397,48 @@ namespace ps2x::iop::detail
+             (command[0] & 0xffu) != transfer.size)
+             return;
+ 
+-        if (command[2] == kRpcBind && transfer.size == kRpcPacketSize &&
+-            command[8] == kIopHeapSid && m_eeSifReceiveAddress != 0u)
++        if (transfer.size == kRpcPacketSize && m_eeSifReceiveAddress != 0u)
+         {
+-            const auto server = m_servers.find(kIopHeapSid);
+             // SifRpcRendPkt: keep the request packet and client pointers verbatim.
+             std::array<uint32_t, kRpcPacketSize / sizeof(uint32_t)> reply{
+-                kRpcPacketSize, 0u, kRpcEnd, 0u, 0u, command[5], 0u, command[7], kRpcBind};
+-            if (server != m_servers.end())
++                kRpcPacketSize, 0u, kRpcEnd, 0u, 0u, command[5], 0u, command[7], command[2]};
++            if (command[2] == kRpcBind && (command[8] == kIopHeapSid || command[8] == kCdvdInitSid))
+             {
+-                reply[9] = server->second.serverData;
+-                reply[10] = server->second.buffer;
+-                reply[11] = server->second.callbackBuffer;
++                const auto server = m_servers.find(command[8]);
++                if (server != m_servers.end())
++                {
++                    reply[9] = server->second.serverData;
++                    reply[10] = server->second.buffer;
++                    reply[11] = server->second.callbackBuffer;
++                }
+             }
++            else if (command[2] == kRpcCall)
++            {
++                const auto server = m_servers.find(kCdvdInitSid);
++                std::array<uint32_t, 4> result{};
++                const uint32_t receive = command[10];
++                // shortcut: only the synchronous CDVD Init function 0, mode 0 is verified.
++                if (server == m_servers.end() || !server->second.coldBoot ||
++                    command[13] != server->second.serverData ||
++                    (command[0] >> 8u) != sizeof(uint32_t) ||
++                    command[1] != server->second.buffer ||
++                    command[8] != 0u || command[9] != sizeof(uint32_t) ||
++                    receive == 0u || command[11] != sizeof(result) || command[12] != 1u)
++                    return;
++
++                // SifRpcCallPkt's rmode=1 requests RPC_END after the data DMA.
++                const uint32_t mode = m_memory.read32(server->second.buffer);
++                if (mode != 0u || !m_host.readGuest(receive, result.data(), sizeof(result)))
++                    return;
++                result = {cdvd.init(mode)};
++                if (!m_host.writeGuest(receive, result.data(), sizeof(result)))
++                    return;
++                reply[0] |= static_cast<uint32_t>(sizeof(result)) << 8u;
++                reply[1] = receive;
++            }
++            else
++                return;
++
+             m_host.writeGuest(m_eeSifReceiveAddress, reply.data(), sizeof(reply));
+             return;
+         }
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index b9373ef..9618e25 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -14,6 +14,7 @@ namespace ps2x::iop
+ namespace ps2x::iop::detail
+ {
+     struct IopCpuState;
++    class IopCdvd;
+     class IopKernel;
+     class IopMemory;
+ 
+@@ -46,12 +47,12 @@ namespace ps2x::iop::detail
+         IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept;
+ 
+         void reset();
+-        void enableColdBootHeap();
++        void enableColdBootServices();
+         [[nodiscard]] bool dispatchSifManImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] bool dispatchSifCmdImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);
+         [[nodiscard]] uint32_t sifCommandAddress();
+-        void onSifTransfer(const SifTransfer &transfer);
++        void onSifTransfer(const SifTransfer &transfer, IopCdvd &cdvd);
+         void removeServersInRange(uint32_t base, uint32_t size);
+ 
+         [[nodiscard]] bool hasServer(uint32_t sid) const noexcept;
+@@ -60,6 +61,8 @@ namespace ps2x::iop::detail
+         [[nodiscard]] size_t serverCount() const noexcept { return m_servers.size(); }
+ 
+     private:
++        void registerColdBootServer(uint32_t sid);
++
+         struct RpcServer
+         {
+             uint32_t sid = 0;
+@@ -71,6 +74,7 @@ namespace ps2x::iop::detail
+             uint32_t callbackBuffer = 0;
+             uint32_t queue = 0;
+             int priority = -1;
++            bool coldBoot = false;
+         };
+ 
+         IopHost &m_host;
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 4580dfe..4f75dfd 100644
+--- a/ps2xIOP/src/iop_subsystem.cpp
++++ b/ps2xIOP/src/iop_subsystem.cpp
+@@ -217,9 +217,9 @@ namespace ps2x::iop
+         return m_impl->emulator.sifCommandAddress();
+     }
+ 
+-    void IopSubsystem::enableColdBootHeap()
++    void IopSubsystem::enableColdBootServices()
+     {
+-        m_impl->emulator.enableColdBootHeap();
++        m_impl->emulator.enableColdBootServices();
+     }
+ 
+     void IopSubsystem::onSifTransfer(const SifTransfer &transfer)
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index c20f1ce..cabf56f 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -289,7 +289,7 @@ public:
+     bool syncCoreSubsystems();
+     bool loadELF(const std::string &elfPath);
+     void run();
+-    void enableColdBootIopHeap();
++    void enableColdBootIopServices();
+ 
+     [[nodiscard]] ps2x::iop::ModuleLoadResult loadIopModule(std::string_view path, const void *arguments = nullptr, uint32_t argumentSize = 0);
+     [[nodiscard]] ps2x::iop::ModuleLoadResult loadIopModuleBuffer(uint32_t guestAddress, const void *arguments = nullptr, uint32_t argumentSize = 0);
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index ef98223..820bf17 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -700,9 +700,9 @@ void PS2Runtime::resetIop()
+     m_iopSubsystem->reset();
+ }
+ 
+-void PS2Runtime::enableColdBootIopHeap()
++void PS2Runtime::enableColdBootIopServices()
+ {
+-    m_iopSubsystem->enableColdBootHeap();
++    m_iopSubsystem->enableColdBootServices();
+ }
+ 
+ ps2x::iop::DebugSnapshot PS2Runtime::iopDebugSnapshot() const
+@@ -2469,7 +2469,7 @@ void PS2Runtime::run()
+     m_stopRequested.store(false, std::memory_order_relaxed);
+     ps2_stubs::resetSifState();
+     resetIop();
+-    enableColdBootIopHeap();
++    enableColdBootIopServices();
+     ps2_stubs::resetAudioStubState();
+     ps2_stubs::resetMpegStubState();
+     initializeEeKernelState(m_memory.getRDRAM());
+diff --git a/ps2xTest/src/ps2_sif_dma_tests.cpp b/ps2xTest/src/ps2_sif_dma_tests.cpp
+index 62249c5..1208b13 100644
+--- a/ps2xTest/src/ps2_sif_dma_tests.cpp
++++ b/ps2xTest/src/ps2_sif_dma_tests.cpp
+@@ -436,8 +436,7 @@ void register_ps2_sif_dma_tests()
+                 return reply;
+             };
+ 
+-            env.runtime.enableColdBootIopHeap();
+-            t.Equals(env.runtime.iopDebugSnapshot().emulatorRpcServers, 1u, "cold boot registers one heap provider");
++            env.runtime.enableColdBootIopServices();
+             const auto coldCmd = getIopCommandAddress();
+             send(coldCmd, init);
+             send(coldCmd, bind);
+@@ -477,6 +476,90 @@ void register_ps2_sif_dma_tests()
+             t.IsTrue(readReply() == miss, "heap bind after reboot must complete with null server and buffers");
+         });
+ 
++        tc.Run("SIF cold CDVD Init binds and returns data before RPC completion", [](TestCase &t)
++        {
++            TestEnv env;
++            constexpr uint32_t kPacket = 0x00020480u;
++            constexpr uint32_t kMode = 0x00020500u;
++            constexpr uint32_t kEeReceive = 0x00020800u;
++            constexpr uint32_t kResult = 0x00020840u;
++            constexpr uint32_t kClient = 0x00020900u;
++            constexpr uint32_t kRequest = 0x20020480u;
++            constexpr uint32_t kCdvdInitSid = 0x80000592u;
++            constexpr uint32_t kEnd = 0x80000008u;
++            constexpr uint32_t kBind = 0x80000009u;
++            constexpr uint32_t kCall = 0x8000000Au;
++            auto getIopCommandAddress = [&]()
++            {
++                setRegU32(env.ctx, 4, 2u);
++                ps2_stubs::sceSifGetReg(env.rdram.data(), &env.ctx, &env.runtime);
++                return ::getRegU32(&env.ctx, 2);
++            };
++            auto send = [&](uint32_t destination, const auto &packet, uint32_t extraDestination = 0u)
++            {
++                std::memcpy(env.rdram.data() + kPacket, packet.data(), sizeof(packet));
++                const Ps2SifDmaTransfer command{kPacket, destination, static_cast<int32_t>(sizeof(packet)), 0x44};
++                const std::array<Ps2SifDmaTransfer, 2> chain{
++                    Ps2SifDmaTransfer{kMode, extraDestination, 4, 0}, command};
++                const bool hasData = extraDestination != 0u;
++                std::memcpy(env.rdram.data() + kSchedulerSifDmaDescAddr,
++                            hasData ? chain.data() : &command, hasData ? sizeof(chain) : sizeof(command));
++                setRegU32(env.ctx, 4, kSchedulerSifDmaDescAddr);
++                setRegU32(env.ctx, 5, hasData ? 2u : 1u);
++                ps2_stubs::sceSifSetDma(env.rdram.data(), &env.ctx, &env.runtime);
++            };
++            auto read = [&](auto &packet, uint32_t address)
++            {
++                std::memcpy(packet.data(), env.rdram.data() + address, sizeof(packet));
++            };
++
++            env.runtime.enableColdBootIopServices();
++            const uint32_t iopCommand = getIopCommandAddress();
++            const std::array<uint32_t, 5> init{20u, 0u, 0x80000002u, 0u, kEeReceive};
++            const std::array<uint32_t, 16> bind{64u, 0u, kBind, 0u, 6u, kRequest, 2u, kClient, kCdvdInitSid};
++            send(iopCommand, init);
++            send(iopCommand, bind);
++            std::array<uint32_t, 16> reply{};
++            read(reply, kEeReceive);
++            const uint32_t descriptor = reply[9];
++            const uint32_t buffer = reply[10];
++            const std::array<uint32_t, 16> bindReply{
++                64u, 0u, kEnd, 0u, 0u, kRequest, 0u, kClient, kBind, descriptor, buffer};
++            t.IsTrue(reply == bindReply, "cold CDVD bind completes with the request and client pointers");
++            t.IsTrue(descriptor != 0u && buffer != 0u && descriptor != buffer,
++                     "bind returns an allocated descriptor and a separate IOP buffer");
++
++            const std::array<uint32_t, 16> call{
++                64u | (4u << 8u), buffer, kCall, 0u, 6u, kRequest, 3u, kClient, 0u, 4u, kResult, 16u, 1u, descriptor};
++            std::memset(env.rdram.data() + kEeReceive, 0, sizeof(reply));
++            std::memset(env.rdram.data() + kResult, 0xA5, 16u);
++            writeGuestU32(env.rdram.data(), kMode, 1u);
++            send(iopCommand, call, buffer);
++            t.Equals(readGuestU32(env.rdram.data(), kEeReceive + 8u), 0u, "mode 1 must not complete via the cold shim");
++            t.Equals(readGuestU32(env.rdram.data(), kResult), 0xA5A5A5A5u, "mode 1 leaves the receive buffer alone");
++
++            writeGuestU32(env.rdram.data(), kMode, 0u);
++            send(iopCommand, call, buffer);
++            read(reply, kEeReceive);
++            const std::array<uint32_t, 16> callReply{
++                64u | (16u << 8u), kResult, kEnd, 0u, 0u, kRequest, 0u, kClient, kCall};
++            std::array<uint32_t, 4> result{};
++            read(result, kResult);
++            t.IsTrue(reply == callReply, "CALL completion names the original packet, client and data destination");
++            t.IsTrue(result == std::array<uint32_t, 4>{1u, 0u, 0u, 0u}, "mode 0 writes the entire CDVD reply");
++
++            ps2_stubs::sceSifRebootIop(env.rdram.data(), &env.ctx, &env.runtime);
++            const uint32_t rebootCommand = getIopCommandAddress();
++            send(rebootCommand, init);
++            send(rebootCommand, bind);
++            read(reply, kEeReceive);
++            const std::array<uint32_t, 16> bindMiss{64u, 0u, kEnd, 0u, 0u, kRequest, 0u, kClient, kBind};
++            t.IsTrue(reply == bindMiss, "reboot discards the cold CDVD provider");
++            std::memset(env.rdram.data() + kEeReceive, 0, sizeof(reply));
++            send(rebootCommand, call, buffer);
++            t.Equals(readGuestU32(env.rdram.data(), kEeReceive + 8u), 0u, "a stale cold descriptor cannot complete a call");
++        });
++
+         tc.Run("sceSifExitCmd restores default boot-ready SIF registers", [](TestCase &t)
+         {
+             TestEnv env;

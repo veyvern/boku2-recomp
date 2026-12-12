@@ -70,3 +70,7 @@ The SIF DMA suite passed **12/12** with the patch; the new regression failed on 
 A full PCSX2 v2.8.2 cold boot confirmed BIOS `CDVDFSV` owns the first descriptor: at EE `0x0021E1C4`, client `0x0036E768` held IOP descriptor `0x00042C70` and buffer `0x00043220`; its handler at `0x0003CC34` matched BIOS `CDVDFSV` text offset `0x204`. At `0x0021E258`, RPC function 0 with mode 0 returned successfully and the 16-byte EE reply at `0x0028B8C0` held four little-endian words `{1, 0, 0, 0}`. The title wrapper then returned `2`, so the caller did not retry at `0x0022A4D8`.
 
 Local evidence: `cdvd-*.png`, `cdvd-rom-match.txt`, and `cdvd-full-boot.emulog.txt` under `%LOCALAPPDATA%\Temp\opencode\pcsx2-reference-f630592b`. Mode 1 remains unverified. The native check is to reproduce the bind and mode-0 reply and advance past the same retry branch.
+
+Apply [`ps2recomp-cdvd-init.patch`](../patches/ps2recomp-cdvd-init.patch) after the cold-boot Heap bind patch. The cold provider allocates its descriptor and buffer in IOP RAM, calls the existing CDVD initialization logic, and sends the mode-0 data before RPC completion. Guest IOP reboot clears it. The SIF DMA suite passed **13/13**; the new test failed on the Heap-only baseline.
+
+The Windows build matched the reference reply `{1, 0, 0, 0}` and left the CDVD Init retry, advancing to `0x0022A4E0`. It next waits on the CDVD SCMD bind (SID `0x80000593`, client `0x0028C108`, semaphore `15`, resume PC `0x00213EB0`). No menu was verified. Native logs and frame capture are in `cdvd-init-fix` under the native scratch root.

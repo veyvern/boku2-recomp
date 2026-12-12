@@ -8,7 +8,7 @@ Deliver a working native x64 Windows port of the game in `../my ps2 game.iso` (b
 
 The port is complete when it builds and launches on the owner's Windows PC, reaches the menu, runs playable gameplay, plays cutscenes and audio, accepts controller input, and saves and reloads progress. Compare rendering, audio, and timing against the PS2 reference. Treat a successful compile, synthetic test, or first frame as a milestone toward that goal.
 
-- **Current milestone** — reproduce the verified reference reply for [CDVD Init](notes/native-startup.md#second-bind-cdvd-init) and verify that the Windows title advances through that call. The native IOP Heap bind now wakes the main EE thread. The mapped VU1 launch remains open.
+- **Current milestone** — trace the first CDVD SCMD requests on the PS2 reference and verify that the Windows title advances through them. The native [CDVD Init reply](notes/native-startup.md#second-bind-cdvd-init) matches the reference. The mapped VU1 launch remains open.
 - **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
 - **Evidence status** — the Windows x64 title built and reached guest entry. A rendered title menu, frame comparison, and save round trip are pending.
 
