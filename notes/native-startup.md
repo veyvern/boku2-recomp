@@ -24,12 +24,17 @@ The new regression reproduced the exhaustion error on the original runtime. The 
 
 ## Startup SIF handshake
 
-Static analysis of the pinned ELF found that the initializer sends system command `0x80000002` at `0x002138B4`, then polls SIF software register 0 at `0x0036BB00` until it becomes nonzero. The receive table installs `0x002199E0` for `SET_SREG` (`0x80000001`). That handler reads the register index and value at packet offsets `0x10` and `0x14` and stores at `0x002199F8` to `0x0036BB00 + 4*index`. This identifies an expected writer; neither reference nor native delivery has been observed.
+Static analysis of the pinned ELF found that the initializer sends system command `0x80000002` at `0x002138B4`, then polls SIF software register 0 at `0x0036BB00` until it becomes nonzero. The receive table installs `0x002199E0` for `SET_SREG` (`0x80000001`). That handler reads the register index and value at packet offsets `0x10` and `0x14` and stores at `0x002199F8` to `0x0036BB00 + 4*index`.
 
 An instrumented native run found an earlier failure: SIF register `4` returned ready (`0x00020000`), but register `2` (`SIF_REG_SUBADDR`) had no entry and returned zero at guest return PC `0x00219C6C`. IOP readback confirmed that both `0x80000002` packets landed at address zero: a 20-byte option-0 packet advertising EE receive buffer `0x0036B900`, followed by a 16-byte option-1 packet. Pinned `ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp:89–104` initializes the ready flag without publishing the IOP receive address. Local evidence: `sif-startup-probe/run.stderr.log` and `run.stdout.log` under the same scratch root.
 
 The pinned runtime's EE-to-IOP DMA path copies the packet and notifies `IopSubsystem`, but the IOP RPC service notification is a no-op (`ps2xIOP/src/emulator/services/iop_rpc.cpp:340`). The inspected IOP `InitCmd` and `InitRpc` paths are stubs, and the implemented command sender goes in the reverse direction, IOP to EE. No reusable consumer was found on the inspected path. Publishing a nonzero address alone would not establish command handling.
 
-On the PS2 reference, inspect the register `2` result at `0x00219C6C` before tracing the reply. Determine which IOP code publishes that address and which handler receives the two startup options.
+A full BIOS-backed PCSX2 2.8.2 reference run confirmed both EE breakpoints:
 
-On the PS2 reference, break at `0x002199F8` after the send and capture the incoming command, index, `$v0` (destination), and `$v1` (value). The expected hit writes a nonzero value to `0x0036BB00` for index 0. If startup returns to `0x0022A588` without that hit, use a write watchpoint on the word to identify the actual writer.
+| Breakpoint | Observed |
+| --- | --- |
+| `0x00219C6C`, after reading register `2` | `$v0 = 0x0001D1E0`, the reference IOP receive address. |
+| `0x002199F8`, before the `SET_SREG` store | `$v0 = 0x0036BB00`, `$v1 = 1`. The EE packet at `$a0 = 0x00081F30` contained command `0x80000001`, index `0`, value `1`. After stepping, the guest word contained `1`. |
+
+Local evidence: screenshots and `debug-full-boot.emulog.txt` in `%LOCALAPPDATA%\Temp\opencode\pcsx2-reference-f630592b`. The reference trace did not capture which IOP code publishes the receive address or handles the two startup options. The native acceptance check is that the runtime advertises a usable IOP buffer and the title's own EE receive handler writes the flag through the reply path.
