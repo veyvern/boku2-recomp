@@ -1,0 +1,56 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_cpu.h b/ps2xIOP/src/emulator/core/iop_cpu.h
+index f236050..9f1ec77 100644
+--- a/ps2xIOP/src/emulator/core/iop_cpu.h
++++ b/ps2xIOP/src/emulator/core/iop_cpu.h
+@@ -14,7 +14,12 @@ namespace ps2x::iop::detail
+         uint32_t hi = 0;
+         uint32_t lo = 0;
+         uint32_t pc = 0;
+-        std::array<uint32_t, 32> cop0{};
++        std::array<uint32_t, 32> cop0 = []
++        {
++            std::array<uint32_t, 32> registers{};
++            registers[15] = 0x0000001Fu; // PS2 IOP R3000A PRId.
++            return registers;
++        }();
+         uint32_t pendingLoadReg = 0;
+         uint32_t pendingLoadValue = 0;
+         bool pendingLoad = false;
+diff --git a/ps2xIOP/tests/iop_import_tests.cpp b/ps2xIOP/tests/iop_import_tests.cpp
+index bd22f51..f1d6fc2 100644
+--- a/ps2xIOP/tests/iop_import_tests.cpp
++++ b/ps2xIOP/tests/iop_import_tests.cpp
+@@ -339,6 +339,24 @@ namespace
+         return id;
+     }
+ 
++    bool testThreadReadsIopPrid()
++    {
++        IopMemory memory;
++        IopKernel kernel(memory);
++        IopCpuCore core(memory);
++        constexpr uint32_t entry = 0x10000u;
++        memory.write32(entry, 0x40027800u); // mfc0 v0, $15
++        memory.write32(entry + 4u, 0u); // nop (load delay)
++
++        const int id = startTestThread(kernel, memory, 0x3000u, entry, 39u);
++        IopThread *running = kernel.beginNextReady(0u);
++        if (!expect(id > 0 && running != nullptr && running->id == id, "the PRId probe thread should run"))
++            return false;
++        return expect(core.executeInstruction(running->cpu) && core.executeInstruction(running->cpu) &&
++                          running->cpu.gpr[2] == 0x0000001Fu,
++                      "mfc0 must read the PS2 IOP PRId on a newly started thread");
++    }
++
+     bool testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread()
+     {
+         // CRI's ADX driver has a mixer and a command thread at priority 39. The command thread stops a
+@@ -958,7 +976,7 @@ int main()
+ {
+     if (!testLoadcoreRebootLibraryMode() || !testCdvdSpecialControl() || !testCdvdReadClock() || !testCdvdSearchFile() ||
+         !testTimrmanPeriodicCallback() || !testTimrmanPeriodCountsFromTheMatch() || !testSio2MemoryCard() ||
+-        !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
++        !testThreadReadsIopPrid() || !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
+         !testSliceEndInsideCpuSuspendIntrResumesSameThread() || !testSpu2AutoDmaCompletesAtPlaybackRate() ||
+         !testDmacmanDrivesSio2Dma() || !testSio2DualShock2() || !testSifGetOtherData() || !testUnalignedLoadPair() ||
+         !testRpcServerKeepsItsThreadPriority() || !testDeleteThreadOnlyDeletesDormantThreads() || !testModuleStartArgumentsBuildArgv() ||

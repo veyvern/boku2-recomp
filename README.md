@@ -52,6 +52,6 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 [Related ports and protocol references](notes/related-ports.md) lists source comparisons for the current RPC work and later asset and graphics checks.
 
-1. Verify the [first IOP reboot](notes/native-startup.md#first-iop-reboot-request) in the Windows build and start the original disc IOP modules through the built-in runtime.
+1. Continue the [BIOS-free IOP reboot pilot](notes/native-startup.md#bios-free-reboot-pilot-timemani) through the remaining boot modules in reference order. `TIMEMANI` now starts and registers its timer service.
 2. On an instrumented PS2 reference, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
 3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.

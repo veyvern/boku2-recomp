@@ -97,3 +97,15 @@ The pinned command bridge rejects the packet at its size filter. The runtime alr
 The PS2 reference naturally left the wait: SMFLAG was `0x00050000` at the successful branch at `0x00218F48`, and the EE reached `0x0022FAC8`. The first successful poll had 24 resident IOP modules and an empty SIF RPC server queue. A later snapshot found LOADFILE, FILEIO, Heap, and CDVDFSV servers. Publish reboot completion when the boot phase is ready; RPC registration is a separate milestone. The later controller, memory-card, and sound modules were absent at `BOOTEND`.
 
 The effective order inferred from live module IDs was `SYSMEM`, `LOADCORE`, `EXCEPMAN`, `INTRMANI`, `SSBUSC`, `DMACMAN`, `TIMEMANI`, `SYSCLIB`, `HEAPLIB`, `THREADMAN`, `VBLANK`, `IOMAN`, `MODLOAD`, `ROMDRV`, `STDIO`, `SIFMAN`, `SIFCMD`, `REBOOT`, `LOADFILE`, `CDVDMAN`, `CDVDFSV`, `FILEIO`, `SECRMAN`, `EESYNC`. The export-registration log corroborates order for modules that register exports; individual `_start` calls were not traced. Reference evidence: `bootend-pass/run.log:849–900` and `bootend-pass/{before-modules,bootend-modules,rpc-chain-and-reset}.txt` under the PCSX2 scratch root.
+
+### BIOS-free reboot pilot: TIMEMANI
+
+A scratch native build copied the reset request during DMA, consumed it once at the IOP cycle boundary, and cleared all three cold providers. The focused tests passed **14/14**; the new test failed on the SCMD baseline. Malformed requests left the cold state intact. `BOOTEND` remained clear throughout the partial boot.
+
+The pilot found the original `TIMEMANI` by name in the mounted ISO's reboot image (offset `0x37900`, 5,813 bytes). At IOP `0x00010008`, `mfc0` read processor ID (PRId) `0`. The module took the early exit at `0x00010014`, returned nonresident status `1` after 11 instructions, and never registered `timrman`. A positive loader ID did not imply a successful start.
+
+Local evidence: `reboot-pilot/pilot.stderr.log:16–25` and `reboot-pilot/pilot.scratch.patch`. The pilot was diagnostic; it did not start later modules or add a production reboot path.
+
+Apply [`ps2recomp-iop-prid.patch`](../patches/ps2recomp-iop-prid.patch) after the committed SCMD patch; it does not depend on the scratch pilot. The fix initializes the shared IOP CPU state to PRId `0x1F`, matching [PCSX2 v2.8.2](https://github.com/PCSX2/pcsx2/blob/fd9d310ccbb6b8b62c976da8886a3c8fd3a10ff3/pcsx2/R3000A.cpp#L37-L43) and the saved PS2 reference state. The scheduled-thread `mfc0` regression failed before the fix, and all five IOP suites passed on Windows with a scratch-only shim for the existing `localtime_r` call.
+
+In the rerun, `TIMEMANI` read `0x1F`, passed the check, returned resident status `0`, and registered `timrman` v1.02 (`prid-check/iop-prid.stderr.log:20–25`). The next pilot checks the remaining disc modules in order. `BOOTEND` still remains clear during partial bring-up.
