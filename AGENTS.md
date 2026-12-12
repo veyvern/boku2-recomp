@@ -8,7 +8,7 @@ Deliver a working native x64 Windows port of the game in `../my ps2 game.iso` (b
 
 The port is complete when it builds and launches on the owner's Windows PC, reaches the menu, runs playable gameplay, plays cutscenes and audio, accepts controller input, and saves and reloads progress. Compare rendering, audio, and timing against the PS2 reference. Treat a successful compile, synthetic test, or first frame as a milestone toward that goal.
 
-- **Current milestone** — identify what should write the guest word at `0x0036BB00` and verify that native startup leaves the polling loop at `0x002138C0`. The [callback stack fix](notes/native-startup.md#callback-stack-fix) advanced startup past syscall `0x83`. The PS2 reference reaches guest entry; the mapped VU1 launch is still open.
+- **Current milestone** — locate the first divergence in the [startup SIF handshake](notes/native-startup.md#startup-sif-handshake) and verify that native startup leaves the polling loop at `0x002138C0`. The callback stack fix advanced startup past syscall `0x83`. The PS2 reference reaches guest entry; the mapped VU1 launch is still open.
 - **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
 - **Evidence status** — the Windows x64 title built and reached guest entry. A rendered title menu, frame comparison, and save round trip are pending.
 
