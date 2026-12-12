@@ -1,0 +1,272 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_subsystem.h b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+index c246971..7c788cc 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_subsystem.h
++++ b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+@@ -34,6 +34,7 @@ namespace ps2x::iop
+         [[nodiscard]] bool canBindRpc(uint32_t sid) const noexcept;
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);
+         [[nodiscard]] uint32_t sifCommandAddress();
++        void enableColdBootHeap();
+         void onSifTransfer(const SifTransfer &transfer);
+ 
+         // Physical IOP RAM access shared by the emulator, SIF DMA, and HLE services. Addresses are IOP addresses.
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 2373d59..4580dfe 100644
+--- a/ps2xIOP/src/iop_subsystem.cpp
++++ b/ps2xIOP/src/iop_subsystem.cpp
+@@ -217,6 +217,11 @@ namespace ps2x::iop
+         return m_impl->emulator.sifCommandAddress();
+     }
+ 
++    void IopSubsystem::enableColdBootHeap()
++    {
++        m_impl->emulator.enableColdBootHeap();
++    }
++
+     void IopSubsystem::onSifTransfer(const SifTransfer &transfer)
+     {
+         for (auto &service : m_impl->coreServices)
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index e8ed7bd..5edc3b4 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -952,6 +952,11 @@ namespace ps2x::iop::detail
+         return m_impl->rpc.sifCommandAddress();
+     }
+ 
++    void IopEmulator::enableColdBootHeap()
++    {
++        m_impl->rpc.enableColdBootHeap();
++    }
++
+     void IopEmulator::onSifTransfer(const SifTransfer &transfer)
+     {
+         m_impl->rpc.onSifTransfer(transfer);
+diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
+index e766d2b..4800271 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.h
++++ b/ps2xIOP/src/emulator/iop_emulator.h
+@@ -29,6 +29,7 @@ namespace ps2x::iop::detail
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);
+         [[nodiscard]] bool hasRpcServer(uint32_t sid) const noexcept;
+         [[nodiscard]] uint32_t sifCommandAddress();
++        void enableColdBootHeap();
+         void onSifTransfer(const SifTransfer &transfer);
+ 
+         [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index 554d359..05eaeaa 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -13,6 +13,11 @@
+ 
+ namespace ps2x::iop::detail
+ {
++    namespace
++    {
++        constexpr uint32_t kIopHeapSid = 0x80000003u;
++    }
++
+     IopRpcBridge::IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept
+         : m_host(host), m_memory(memory), m_kernel(kernel)
+     {
+@@ -27,6 +32,25 @@ namespace ps2x::iop::detail
+         m_sifInitialized = false;
+     }
+ 
++    void IopRpcBridge::enableColdBootHeap()
++    {
++        if (m_servers.contains(kIopHeapSid))
++            return;
++
++        constexpr uint32_t kDescriptorSize = 0x50u;
++        constexpr uint32_t kRequestSize = 16u;
++        const uint32_t descriptor = m_memory.allocate(kDescriptorSize + kRequestSize);
++        if (descriptor == 0u)
++            return;
++
++        const uint32_t buffer = descriptor + kDescriptorSize;
++        (void)m_memory.zeroRam(descriptor, kDescriptorSize + kRequestSize);
++        m_memory.write32(descriptor, kIopHeapSid);
++        m_memory.write32(descriptor + 8u, buffer);
++        // shortcut: only advertise the cold-boot server until its heap calls are implemented.
++        m_servers.emplace(kIopHeapSid, RpcServer{kIopHeapSid, descriptor, 0u, 0u, buffer});
++    }
++
+     bool IopRpcBridge::dispatchSifManImport(uint16_t ordinal, IopCpuState &cpu)
+     {
+         const auto setV0 = [&](uint32_t value)
+@@ -350,14 +374,37 @@ namespace ps2x::iop::detail
+     {
+         constexpr uint32_t kInitCmd = 0x80000002u;
+         constexpr uint32_t kSetSreg = 0x80000001u;
++        constexpr uint32_t kRpcEnd = 0x80000008u;
++        constexpr uint32_t kRpcBind = 0x80000009u;
++        constexpr uint32_t kRpcPacketSize = 64u;
+         if (transfer.kind != SifTransferKind::SetDma || transfer.phase != SifTransferPhase::AfterCopy ||
+             m_sifCommandAddress == 0u || IopMemory::physicalAddress(transfer.destinationAddress) != m_sifCommandAddress ||
+-            (transfer.size != 16u && transfer.size != 20u))
++            (transfer.size != 16u && transfer.size != 20u && transfer.size != kRpcPacketSize))
+             return;
+ 
+-        std::array<uint32_t, 5> command{};
++        std::array<uint32_t, kRpcPacketSize / sizeof(uint32_t)> command{};
+         if (!m_memory.readRam(m_sifCommandAddress, command.data(), transfer.size) ||
+-            (command[0] & 0xffu) != transfer.size || command[2] != kInitCmd)
++            (command[0] & 0xffu) != transfer.size)
++            return;
++
++        if (command[2] == kRpcBind && transfer.size == kRpcPacketSize &&
++            command[8] == kIopHeapSid && m_eeSifReceiveAddress != 0u)
++        {
++            const auto server = m_servers.find(kIopHeapSid);
++            // SifRpcRendPkt: keep the request packet and client pointers verbatim.
++            std::array<uint32_t, kRpcPacketSize / sizeof(uint32_t)> reply{
++                kRpcPacketSize, 0u, kRpcEnd, 0u, 0u, command[5], 0u, command[7], kRpcBind};
++            if (server != m_servers.end())
++            {
++                reply[9] = server->second.serverData;
++                reply[10] = server->second.buffer;
++                reply[11] = server->second.callbackBuffer;
++            }
++            m_host.writeGuest(m_eeSifReceiveAddress, reply.data(), sizeof(reply));
++            return;
++        }
++
++        if (command[2] != kInitCmd || transfer.size == kRpcPacketSize)
+             return;
+ 
+         if (command[3] == 0u && transfer.size == 20u)
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 8bd7005..b9373ef 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -46,6 +46,7 @@ namespace ps2x::iop::detail
+         IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept;
+ 
+         void reset();
++        void enableColdBootHeap();
+         [[nodiscard]] bool dispatchSifManImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] bool dispatchSifCmdImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index 06d1dc1..c20f1ce 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -289,6 +289,7 @@ public:
+     bool syncCoreSubsystems();
+     bool loadELF(const std::string &elfPath);
+     void run();
++    void enableColdBootIopHeap();
+ 
+     [[nodiscard]] ps2x::iop::ModuleLoadResult loadIopModule(std::string_view path, const void *arguments = nullptr, uint32_t argumentSize = 0);
+     [[nodiscard]] ps2x::iop::ModuleLoadResult loadIopModuleBuffer(uint32_t guestAddress, const void *arguments = nullptr, uint32_t argumentSize = 0);
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 609fa42..ef98223 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -700,6 +700,11 @@ void PS2Runtime::resetIop()
+     m_iopSubsystem->reset();
+ }
+ 
++void PS2Runtime::enableColdBootIopHeap()
++{
++    m_iopSubsystem->enableColdBootHeap();
++}
++
+ ps2x::iop::DebugSnapshot PS2Runtime::iopDebugSnapshot() const
+ {
+     return m_iopSubsystem->debugSnapshot();
+@@ -2464,6 +2469,7 @@ void PS2Runtime::run()
+     m_stopRequested.store(false, std::memory_order_relaxed);
+     ps2_stubs::resetSifState();
+     resetIop();
++    enableColdBootIopHeap();
+     ps2_stubs::resetAudioStubState();
+     ps2_stubs::resetMpegStubState();
+     initializeEeKernelState(m_memory.getRDRAM());
+diff --git a/ps2xTest/src/ps2_sif_dma_tests.cpp b/ps2xTest/src/ps2_sif_dma_tests.cpp
+index 3f91e49..62249c5 100644
+--- a/ps2xTest/src/ps2_sif_dma_tests.cpp
++++ b/ps2xTest/src/ps2_sif_dma_tests.cpp
+@@ -403,6 +403,80 @@ void register_ps2_sif_dma_tests()
+                      "the EE SIF0 handler must receive SET_SREG(RPCINIT, 1)");
+         });
+ 
++        tc.Run("SIF IOP Heap binds at cold boot and misses after IOP reboot", [](TestCase &t)
++        {
++            TestEnv env;
++            constexpr uint32_t kPacket = 0x00020480u;
++            constexpr uint32_t kEeReceive = 0x00020800u;
++            constexpr uint32_t kRequest = 0x20020480u;
++            constexpr uint32_t kClient = 0x00020900u;
++            constexpr uint32_t kHeapSid = 0x80000003u;
++            constexpr uint32_t kBind = 0x80000009u;
++            auto getIopCommandAddress = [&]()
++            {
++                setRegU32(env.ctx, 4, 2u);
++                ps2_stubs::sceSifGetReg(env.rdram.data(), &env.ctx, &env.runtime);
++                return ::getRegU32(&env.ctx, 2);
++            };
++            auto send = [&](uint32_t destination, const auto &packet)
++            {
++                std::memcpy(env.rdram.data() + kPacket, packet.data(), sizeof(packet));
++                const Ps2SifDmaTransfer desc{kPacket, destination, static_cast<int32_t>(sizeof(packet)), 0x44};
++                std::memcpy(env.rdram.data() + kSchedulerSifDmaDescAddr, &desc, sizeof(desc));
++                setRegU32(env.ctx, 4, kSchedulerSifDmaDescAddr);
++                setRegU32(env.ctx, 5, 1u);
++                ps2_stubs::sceSifSetDma(env.rdram.data(), &env.ctx, &env.runtime);
++            };
++            const std::array<uint32_t, 5> init{20u, 0u, 0x80000002u, 0u, kEeReceive};
++            std::array<uint32_t, 16> bind{64u, 0u, kBind, 0u, 6u, kRequest, 2u, kClient, kHeapSid};
++            auto readReply = [&]()
++            {
++                std::array<uint32_t, 16> reply{};
++                std::memcpy(reply.data(), env.rdram.data() + kEeReceive, sizeof(reply));
++                return reply;
++            };
++
++            env.runtime.enableColdBootIopHeap();
++            t.Equals(env.runtime.iopDebugSnapshot().emulatorRpcServers, 1u, "cold boot registers one heap provider");
++            const auto coldCmd = getIopCommandAddress();
++            send(coldCmd, init);
++            send(coldCmd, bind);
++            const auto hit = readReply();
++            const uint32_t descriptor = hit[9];
++            const uint32_t buffer = hit[10];
++            const std::array<uint32_t, 16> miss{64u, 0u, 0x80000008u, 0u, 0u, kRequest, 0u, kClient, kBind};
++            auto expectedHit = miss;
++            expectedHit[9] = descriptor;
++            expectedHit[10] = buffer;
++            t.IsTrue(hit == expectedHit, "completion must echo request, client, and bind command with no callback");
++            t.IsTrue(descriptor != 0u && buffer != 0u && descriptor != buffer,
++                     "the cold server must supply separate IOP descriptor and request addresses");
++            std::array<uint32_t, 3> server{};
++            t.IsTrue(env.runtime.readIopMemory(descriptor, server.data(), sizeof(server)), "read the IOP descriptor");
++            t.Equals(server[0], kHeapSid, "the descriptor names IOP Heap");
++            t.Equals(server[2], buffer, "the descriptor points at the request buffer");
++
++            std::memset(env.rdram.data() + kEeReceive, 0, sizeof(hit));
++            send(coldCmd, bind);
++            t.IsTrue(readReply() == hit, "repeat binds must return the same IOP addresses");
++
++            ps2_stubs::sceSifRebootIop(env.rdram.data(), &env.ctx, &env.runtime);
++            t.Equals(env.runtime.iopDebugSnapshot().emulatorRpcServers, 0u, "reboot clears the RPC registry");
++            t.IsTrue(env.runtime.readIopMemory(descriptor, server.data(), sizeof(server)) &&
++                     server == std::array<uint32_t, 3>{}, "reboot clears the allocated descriptor");
++            std::memset(env.rdram.data() + kEeReceive, 0, sizeof(hit));
++            const auto rebootCmd = getIopCommandAddress();
++            send(rebootCmd, bind);
++            t.Equals(readReply()[2], 0u, "reboot also clears the old EE receive address");
++            send(rebootCmd, init);
++            bind[8] = 0x8000FFFFu;
++            send(rebootCmd, bind);
++            t.Equals(readReply()[2], 0u, "an unrelated SID must not receive a heap-bind reply");
++            bind[8] = kHeapSid;
++            send(rebootCmd, bind);
++            t.IsTrue(readReply() == miss, "heap bind after reboot must complete with null server and buffers");
++        });
++
+         tc.Run("sceSifExitCmd restores default boot-ready SIF registers", [](TestCase &t)
+         {
+             TestEnv env;

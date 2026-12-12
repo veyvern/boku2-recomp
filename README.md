@@ -12,7 +12,7 @@ Static feasibility analysis and the first build-specific function map are comple
 
 The [Windows GS smoke test](notes/windows-gs-smoke.md) verified 2,048 pixels of an original synthetic frame through the pinned C++ CPU backend. The x64 build also displayed the frame in a Win32 window and matched five client pixel samples.
 
-The [first native Windows startup](notes/native-startup.md) built the translated title and reached the guest entry. The [callback stack fix](notes/native-startup.md#callback-stack-fix) passes 49 focused tests and advances startup past syscall `0x83`. The [SIF startup fix](notes/native-startup.md#native-sif-startup-fix) passes 11 focused tests and clears the original polling loop. The Windows build now waits on its first blocking RPC bind before the menu. The [PS2 reference](notes/vector-launch.md#reference-check) also reached the guest entry; the VU1 launch trace is still pending.
+The [first native Windows startup](notes/native-startup.md) built the translated title and reached the guest entry. The [callback stack fix](notes/native-startup.md#callback-stack-fix) passes 49 focused tests and advances startup past syscall `0x83`. The [SIF startup fix](notes/native-startup.md#native-sif-startup-fix) clears the original polling loop, and the [cold-boot IOP Heap bind](notes/native-startup.md#native-cold-boot-bind-fix) wakes the main EE thread. The Windows build now waits on service `0x80000592` before the menu. The [PS2 reference](notes/vector-launch.md#reference-check) also reached the guest entry; the VU1 launch trace is still pending.
 
 ## Local input and exact build
 
@@ -52,6 +52,6 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 [Related ports and protocol references](notes/related-ports.md) lists source comparisons for the current RPC work and later asset and graphics checks.
 
-1. Reproduce the [pre-reboot IOP Heap bind](notes/native-startup.md#first-blocking-rpc-bind) and verify that bind completion wakes the main EE thread in the Windows build.
+1. Identify service `0x80000592` and verify that the Windows build advances past the [second startup bind](notes/native-startup.md#native-cold-boot-bind-fix).
 2. On an instrumented PS2 reference, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
 3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.
