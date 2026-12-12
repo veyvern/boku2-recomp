@@ -6,8 +6,13 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+int showFrameWindow(const unsigned char *rgb, int width, int height, bool verify);
+#endif
 
 namespace
 {
@@ -75,6 +80,16 @@ int main(int argc, char **argv)
 
     if (argc == 2)
     {
+        const std::string_view option = argv[1];
+#ifdef _WIN32
+        if (option == "--window" || option == "--window-smoke")
+            return showFrameWindow(rgb.data(), kWidth, kHeight, option == "--window-smoke");
+#endif
+        if (option.starts_with("--"))
+        {
+            std::cerr << "Unrecognized or unsupported mode: " << option << '\n';
+            return 1;
+        }
         std::ofstream output(argv[1], std::ios::binary);
         output << "P6\n" << kWidth << ' ' << kHeight << "\n255\n";
         output.write(reinterpret_cast<const char *>(rgb.data()), static_cast<std::streamsize>(rgb.size()));

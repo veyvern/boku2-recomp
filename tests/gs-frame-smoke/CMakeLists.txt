@@ -19,5 +19,10 @@ if(MSVC)
     target_compile_options(gs_frame_smoke PRIVATE /utf-8)
 endif()
 
+if(WIN32)
+    target_sources(gs_frame_smoke PRIVATE gs_frame_window.cpp)
+    target_link_libraries(gs_frame_smoke PRIVATE user32 gdi32)
+endif()
+
 enable_testing()
 add_test(NAME gs_synthetic_first_frame COMMAND gs_frame_smoke)
