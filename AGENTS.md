@@ -31,7 +31,7 @@ Use these role labels in assignments and handoffs. They describe work ownership.
 
 Identity 2 owns the title’s address map and open upload and launch questions. Identity 3 owns the pinned upstream coverage and synthetic runtime checks. Address-specific runtime experiments build on Identity 2's verified mapping. Identity 1 reconciles results and updates the checkpoint. Give overlapping files to one writer.
 
-Use the current coding model for routine work. Escalate complex cross-subsystem reasoning or repeated inconclusive probes when a stronger model is available and authorized. Use the actual model name in a handoff when it matters. Keep related checks together, report deltas, and save the checkpoint before quota runs out.
+Use the current coding model for routine work. Escalate difficult cross-subsystem problems or repeated inconclusive probes to a GPT-6.3 Astra subagent (`openai/gpt-6.3-astra`). Give it one decision, the last verified result, and the smallest failing case so it can start without repeating earlier work. Use the actual model name in a handoff when it matters. Keep related checks together, report deltas, and save the checkpoint before quota runs out.
 
 ## Milestone and handoff format
 
