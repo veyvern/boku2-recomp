@@ -74,3 +74,14 @@ Local evidence: `cdvd-*.png`, `cdvd-rom-match.txt`, and `cdvd-full-boot.emulog.t
 Apply [`ps2recomp-cdvd-init.patch`](../patches/ps2recomp-cdvd-init.patch) after the cold-boot Heap bind patch. The cold provider allocates its descriptor and buffer in IOP RAM, calls the existing CDVD initialization logic, and sends the mode-0 data before RPC completion. Guest IOP reboot clears it. The SIF DMA suite passed **13/13**; the new test failed on the Heap-only baseline.
 
 The Windows build matched the reference reply `{1, 0, 0, 0}` and left the CDVD Init retry, advancing to `0x0022A4E0`. It next waits on the CDVD SCMD bind (SID `0x80000593`, client `0x0028C108`, semaphore `15`, resume PC `0x00213EB0`). No menu was verified. Native logs and frame capture are in `cdvd-init-fix` under the native scratch root.
+
+### CDVD SCMD before the first IOP reboot
+
+The same full-BIOS PCSX2 reference bound SCMD SID `0x80000593` to BIOS `CDVDFSV` (descriptor `0x00042D90`, handler `0x00040BE8`). It issued two synchronous calls before the first IOP reset request. Both returned four bytes at EE `0x0028B8C0`.
+
+| EE call | Function and input | Observed reply |
+| --- | --- | --- |
+| `0x0023CBFC` | `0x03` (`sceCdGetDiskType`), no input | `0x14` (`SCECdPS2DVD`) |
+| `0x0021E630` | `0x22` (`sceCdMmode`), mode `2` | `0x14`, retained from the previous result |
+
+The BIOS SCMD handler rejects `0x22` without changing media mode or writing the shared result buffer. The title ignores that return at `0x00230A34`. The pinned `cdvdman` import's MMODE setter has different behavior and is not a substitute for this cold RPC. The reference reached reset preparation at `0x00218E84`, with command `0x80000003` and argument `rom0:UDNL cdrom0:\MODULES\IOPRP242.IMG;1`. The run stopped before submission; later SCMD behavior remains unverified. Local reference evidence: `scmd-*.png` and `scmd-full-boot.emulog.txt`.
