@@ -2,7 +2,7 @@
 
 ## Status
 
-Static feasibility analysis and the first build-specific function map are complete. [Identity 2’s function map](notes/function-map.md) and [Identity 3’s pinned PS2Recomp review](notes/ps2recomp-support.md) cover the executable and the first vector-code upload. The launch of that vector program, a Windows build, game boot, frame comparison, and save/load remain unverified. Build and verification work is tracked in the [private Windows port repository](https://github.com/veyvern/boku2-windows-port). Commit project-owned port source, build files, tests, and milestone notes here as they are produced. Keep the original disc image, extracted game files, firmware, and private local artifacts outside version control.
+Static feasibility analysis and the first build-specific function map are complete. [Identity 2’s function map](notes/function-map.md) and [Identity 3’s pinned PS2Recomp review](notes/ps2recomp-support.md) cover the executable and the first vector-code upload. The C++ baseline is selected. The [vector launch trace](notes/vector-launch.md) links the upload initializer to an `MSCAL 0` builder through a shared flag. The [synthetic upload regression](notes/vif1-upload-test.md) passed four cases against pinned PS2Recomp source. Runtime dispatch, a Windows game build, frame comparison, and save/load remain unverified. Build and verification work is tracked in the [private Windows port repository](https://github.com/veyvern/boku2-windows-port). Commit project-owned port source, build files, tests, and milestone notes here as they are produced. Keep the original disc image, extracted game files, firmware, and private local artifacts outside version control.
 
 ## Verified function-map checkpoint
 
@@ -45,6 +45,6 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 ## Next milestones
 
-1. Close the remaining vector-unit questions. Identify the separate microprogram launch and probe the exact RET plus tag-half MPG behavior with a synthetic fixture. Confirm the statically inferred VIF1 channel and tag-transfer state when reference runtime work is in scope.
+1. Close the remaining vector-unit questions. When reference runtime work is in scope, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
 2. Assess an x64 bring-up with the upstream runtime. If authorized to run the local title, get to the first rendered menu and capture the first reproducible unsupported operation, including guest PC, address or service ID, and expected behavior from a reference run.
 3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.

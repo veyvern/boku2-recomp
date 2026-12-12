@@ -6,14 +6,14 @@ Read [README.md](README.md) for the verified disc and executable identity, hardw
 
 Develop and verify a native Windows port of the PS2 build that boots `SCPS_150.26`. Preserve the PS2 reference behavior in rendering, cutscenes, audio, input, and saves. Establish correctness before making performance claims.
 
-- **Current milestone** — trace the separate microprogram launch after the first verified vector upload and validate the VIF1 tag-transfer framing with a synthetic fixture. The EE function map and parser intake results are linked in the README.
+- **Current milestone** — verify runtime delivery of the state-linked `MSCAL 0` and its code in VU1 slot 0 on the PS2 reference when runtime work is in scope. The synthetic VIF1 upload fixture passes four cases in the pinned C++ runtime. The EE function map and parser intake results are linked in the README.
 - **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
 - **Evidence status** — the disc and ELF have been inspected statically. A full PS2Recomp integration test, Windows game build, game boot, frame comparison, and save round trip are pending.
 
 
 ## Language and lower-end hardware
 
-The owner initially requested Rust for new Windows code and asked for a Rust/C++ comparison before choosing the approach. The coordinator recommends C++ for the first bring-up if reusing PS2Recomp's generated code and runtime. A Rust host can be evaluated later once the integration boundary and its cost are known. Keep the static mapping and validation work language-independent until the owner chooses.
+The owner chose **C++** for the Windows port on 2026-12-12. Use the pinned PS2Recomp translator and C++ runtime as the baseline for compatibility checks. Reuse the existing hardware paths where tests establish the behavior we need. Record the runtime and graphics backend used in every result.
 
 Treat lower-end Windows PCs and integrated GPUs as a priority. Record a representative device, OS, graphics backend, scene, and settings with each result. Start at PS2-equivalent resolution and use a matched reference scene to check visuals, audio, and timing. Measure median and 95th-percentile frame times, peak working set, and stalls. State the supported floor only after it is tested. Pair every claimed speedup with a correctness check.
 
