@@ -2,7 +2,13 @@
 
 ## Status
 
-Static feasibility analysis completed on 2026-12-12. The next milestone is a build-specific function map and a controlled Windows bring-up. A translated build, game boot, frame comparison, and save/load test are still pending. Build and verification work is tracked in the [private Windows port repository](https://github.com/veyvern/boku2-windows-port). Commit project-owned port source, build files, tests, and milestone notes here as they are produced. Keep the original disc image, extracted game files, firmware, and private local artifacts outside version control.
+Static feasibility analysis and the first build-specific function map are complete. [Identity 2’s function map](notes/function-map.md) and [Identity 3’s pinned PS2Recomp review](notes/ps2recomp-support.md) cover the executable and the first vector-code upload. The launch of that vector program, a Windows build, game boot, frame comparison, and save/load remain unverified. Build and verification work is tracked in the [private Windows port repository](https://github.com/veyvern/boku2-windows-port). Commit project-owned port source, build files, tests, and milestone notes here as they are produced. Keep the original disc image, extracted game files, firmware, and private local artifacts outside version control.
+
+## Verified function-map checkpoint
+
+- Ghidra with the R5900 extension recovered 5,338 function rows and exported 23,354 additional executable-label seeds. The 28,692 CSV starts were unique and aligned. The coordinator independently checked both export digests, the ELF entry, and five previously identified hardware instruction sites. There are 150 rows where the body-size field differs from the end-to-start span.
+- The pinned PS2Recomp CSV loader and its original section/address helpers were compiled into an isolated x64 test harness. With the ELF’s EE `.text` bounds supplied, the actual CSV loaded 28,621 unique starts and skipped 71 outside that section. The entry `0x00100008–0x001000B4` survived. This verifies CSV intake under those bounds. A full PS2Recomp integration test is still pending.
+- The packet at `0x00252260` is a RET DMA tag with QWC 986 and eight `MPG` uploads totaling 1,965 VU instructions. The first command starts in the upper tag half, so tag transfer matters. The pinned runtime has a source path for that layout. The upload packet contains no `MSCAL` or `MSCALF`. The mapped caller, lane table, and DMA register setup statically resolve to VIF1 with tag transfer enabled. Confirm that state on a reference run and locate the separate launch.
 
 ## Local input and exact build
 
@@ -39,6 +45,6 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 ## Next milestones
 
-1. Recover and verify the function map. Check entry `0x00100008`, the register-access sites above, and the code that uploads vector overlays. Record function ranges and unresolved indirect calls by executable hash.
+1. Close the remaining vector-unit questions. Identify the separate microprogram launch and probe the exact RET plus tag-half MPG behavior with a synthetic fixture. Confirm the statically inferred VIF1 channel and tag-transfer state when reference runtime work is in scope.
 2. Assess an x64 bring-up with the upstream runtime. If authorized to run the local title, get to the first rendered menu and capture the first reproducible unsupported operation, including guest PC, address or service ID, and expected behavior from a reference run.
 3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.

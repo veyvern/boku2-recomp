@@ -6,9 +6,16 @@ Read [README.md](README.md) for the verified disc and executable identity, hardw
 
 Develop and verify a native Windows port of the PS2 build that boots `SCPS_150.26`. Preserve the PS2 reference behavior in rendering, cutscenes, audio, input, and saves. Establish correctness before making performance claims.
 
-- **Current milestone** — recover a build-specific EE function map and locate the calls that upload vector-unit code. Check the entry at `0x00100008` and the known hardware access sites in the README.
+- **Current milestone** — trace the separate microprogram launch after the first verified vector upload and validate the VIF1 tag-transfer framing with a synthetic fixture. The EE function map and parser intake results are linked in the README.
 - **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
-- **Evidence status** — the disc and ELF have been inspected statically. A Windows build, game boot, frame comparison, and save round trip are pending.
+- **Evidence status** — the disc and ELF have been inspected statically. A full PS2Recomp integration test, Windows game build, game boot, frame comparison, and save round trip are pending.
+
+
+## Language and lower-end hardware
+
+The owner initially requested Rust for new Windows code and asked for a Rust/C++ comparison before choosing the approach. The coordinator recommends C++ for the first bring-up if reusing PS2Recomp's generated code and runtime. A Rust host can be evaluated later once the integration boundary and its cost are known. Keep the static mapping and validation work language-independent until the owner chooses.
+
+Treat lower-end Windows PCs and integrated GPUs as a priority. Record a representative device, OS, graphics backend, scene, and settings with each result. Start at PS2-equivalent resolution and use a matched reference scene to check visuals, audio, and timing. Measure median and 95th-percentile frame times, peak working set, and stalls. State the supported floor only after it is tested. Pair every claimed speedup with a correctness check.
 
 ## Organized identities
 
@@ -20,7 +27,7 @@ Use these role labels in assignments and handoffs. They describe work ownership.
 | **[IDENTITY 2 — SENIOR REVERSE ENGINEER]** | ELF and IRX structure, function boundaries, guest addresses, vector microprogram uploads, MMIO, and IOP service evidence. Use REA and standalone PS2-capable Ghidra as appropriate. | A hash-bound function map with guest addresses, references, and unresolved indirect calls. Share a small set of decisive findings suitable for runtime work. |
 | **[IDENTITY 3 — SENIOR SYSTEMS / RENDERING / PERFORMANCE ENGINEER]** | PS2Recomp integration assessment, VIF/VU/GIF/GS and DMA parity, I/O and movie behavior, and frame pacing. Compares against a local PS2 reference when runtime tests are in scope. | The smallest proposed runtime change or measured compatibility result, with a regression check, first divergence, and remaining unknowns. |
 
-Identity 2 owns the function-map milestone. Identity 3 can independently review pinned upstream runtime coverage while the map is being built. Address-specific runtime experiments depend on Identity 2's verified mapping. Identity 1 reconciles results and updates the checkpoint. Give overlapping files to one writer.
+Identity 2 owns the title’s address map and open upload and launch questions. Identity 3 owns the pinned upstream coverage and synthetic runtime checks. Address-specific runtime experiments build on Identity 2's verified mapping. Identity 1 reconciles results and updates the checkpoint. Give overlapping files to one writer.
 
 Use the current coding model for routine work. Escalate complex cross-subsystem reasoning or repeated inconclusive probes when a stronger model is available and authorized. Use the actual model name in a handoff when it matters. Keep related checks together, report deltas, and save the checkpoint before quota runs out.
 
