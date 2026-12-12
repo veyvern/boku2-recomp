@@ -44,3 +44,9 @@ Local evidence: screenshots and `debug-full-boot.emulog.txt` in `%LOCALAPPDATA%\
 Apply [`ps2recomp-sif-startup.patch`](../patches/ps2recomp-sif-startup.patch) after the callback stack patch on the pinned PS2Recomp source. The runtime advertises an allocated IOP command buffer and delivers the startup `SET_SREG(0, 1)` reply through the existing EE SIF0 interrupt handler. The regression fails on the original runtime; the patched SIF DMA suite passes **11/11**.
 
 The incrementally linked Windows runner executed the game's store at `0x002199F8`, wrote `1` to `0x0036BB00`, and left the polling loop at `0x002138C0`. The main thread then waits on semaphore `9` for a synchronous RPC bind (`0x80000009`), with resume PC `0x00213EB0`. The sampled PC `0x00233068` is from another thread. No menu was verified. Local evidence is under `sif-startup-fix` in the native scratch directory: `tests-red.log`, `tests-green.log`, `native.stdout.log`, `trace.stderr.log`, and `wait-trace.stderr.log`.
+
+## First blocking RPC bind
+
+The caller at `0x00217DAC` requests IOP Heap (SID `0x80000003`) in synchronous mode with client `0x0036AC40`. Native IOP RAM readback confirmed the bind packet at `0x00010000` (`sif-startup-fix/bind-id3.stderr.log`), with no IOP modules loaded or RPC servers registered. The current bridge drops the bind before lookup and sends no completion. A miss reply alone would leave startup retrying at `0x00217DC4`.
+
+The title's `FILEIO` IRX in `IOPRP242.IMG` (offset `0x16C80`, 19,573 bytes) statically passes this SID to `sifcmd` ordinal 17 (`sceSifRegisterRpc`). The focused test is to load that IRX with the pinned runtime and check whether it registers the service before implementing bind completion.

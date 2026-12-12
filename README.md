@@ -52,6 +52,6 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 [Related ports and protocol references](notes/related-ports.md) lists source comparisons for the current RPC work and later asset and graphics checks.
 
-1. Identify the service requested by the first blocking SIF RPC bind and verify that it wakes the main EE thread in the Windows build.
+1. Verify that the disc's `FILEIO` module registers [IOP Heap](notes/native-startup.md#first-blocking-rpc-bind), then verify that bind completion wakes the main EE thread in the Windows build.
 2. On an instrumented PS2 reference, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
 3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.

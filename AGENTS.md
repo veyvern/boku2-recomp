@@ -8,7 +8,7 @@ Deliver a working native x64 Windows port of the game in `../my ps2 game.iso` (b
 
 The port is complete when it builds and launches on the owner's Windows PC, reaches the menu, runs playable gameplay, plays cutscenes and audio, accepts controller input, and saves and reloads progress. Compare rendering, audio, and timing against the PS2 reference. Treat a successful compile, synthetic test, or first frame as a milestone toward that goal.
 
-- **Current milestone** — identify the service requested by the first blocking SIF RPC bind and allow the main EE thread to resume. Native startup now completes the [SIF handshake](notes/native-startup.md#native-sif-startup-fix). The PS2 reference reaches guest entry; the mapped VU1 launch is still open.
+- **Current milestone** — verify that the disc's `FILEIO` module can register the [first requested RPC service, IOP Heap](notes/native-startup.md#first-blocking-rpc-bind), then verify bind completion wakes the EE main thread. Native startup clears the initial SIF handshake. The PS2 reference reaches guest entry; the mapped VU1 launch is still open.
 - **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
 - **Evidence status** — the Windows x64 title built and reached guest entry. A rendered title menu, frame comparison, and save round trip are pending.
 
