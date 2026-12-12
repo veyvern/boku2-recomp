@@ -16,6 +16,12 @@ The EE builds a separate **MSCAL to microinstruction 0**. The code that queues t
 
 This is a launch command built in EE memory. Delivery to VIF1 requires a DMA chain that consumes those upper tag words, with tag transfer enabled. The upload path establishes that setting for its own chain. Static analysis has yet to connect this launch tag to an observed DMA submission or to establish that no later upload replaced slot 0. [PS2 DMA and VIF command definitions](https://israpps.github.io/ps2tek/#vifcommands)
 
+## Reference check
+
+The hash-matching ELF contains `4C 00 00 40 FF 02 00 00` at file offset `0x153270`, the first eight bytes of the first upload to VU1 slot 0. This is the expected slot content if the upload completed and nothing overwrote it before launch.
+
+No runnable PS2 reference was found in the local Windows and WSL checks, so there is no runtime trace yet. In a debugger-capable reference with threaded VU1 execution disabled, capture `$s0` at EE `0x00110674` to identify this builder's launch tag. Track that tag through VIF1 DMA with `CHCR.TTE` set, then read slot 0 at its `MSCAL 0` dispatch and compare the eight bytes above. Matching the tag address distinguishes this launch from the other builder.
+
 ## Other bounded candidates
 
 - `FUN_00110e20` writes another zero-payload CNT tag with MSCAL 0 and FLUSH at `0x00110E50` and `0x00110E54`. Caller `FUN_0010b418` reaches it directly at `0x0010B4A4`. The caller also reads the renderer flag later at `0x0010B4E4`. The tag writer itself has no equivalent flag gate. Its queue and ordering relative to the mapped upload remain open.
