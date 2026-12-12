@@ -109,3 +109,13 @@ Local evidence: `reboot-pilot/pilot.stderr.log:16–25` and `reboot-pilot/pilot.
 Apply [`ps2recomp-iop-prid.patch`](../patches/ps2recomp-iop-prid.patch) after the committed SCMD patch; it does not depend on the scratch pilot. The fix initializes the shared IOP CPU state to PRId `0x1F`, matching [PCSX2 v2.8.2](https://github.com/PCSX2/pcsx2/blob/fd9d310ccbb6b8b62c976da8886a3c8fd3a10ff3/pcsx2/R3000A.cpp#L37-L43) and the saved PS2 reference state. The scheduled-thread `mfc0` regression failed before the fix, and all five IOP suites passed on Windows with a scratch-only shim for the existing `localtime_r` call.
 
 In the rerun, `TIMEMANI` read `0x1F`, passed the check, returned resident status `0`, and registered `timrman` v1.02 (`prid-check/iop-prid.stderr.log:20–25`). The next pilot checks the remaining disc modules in order. `BOOTEND` still remains clear during partial bring-up.
+
+### Ordered disc module pilot
+
+Ten original modules returned resident in reference order: `TIMEMANI`, `SYSCLIB`, `THREADMAN`, `IOMAN`, `MODLOAD`, `ROMDRV`, `STDIO`, `SIFMAN`, `SIFCMD`, and `LOADFILE`. Each registered its expected exports, with none expected for `LOADFILE` at this phase. The pilot used the runtime's bootstrap loader and did not execute disc `LOADCORE` with the ordinary IRX entry ABI. ROMDIR had no `HEAPLIB` member.
+
+On the original runtime, `CDVDMAN` registered its export table but did not return from startup within 2,000,000 instructions. At IOP `0x0002CE3C` (`CDVDMAN+0x2F3C`) it polled byte `0xBF402017` for bit `0x40`. The pinned IOP memory path had no handler for that register; [PCSX2 identifies it as SREADY](https://github.com/PCSX2/pcsx2/blob/fd9d310ccbb6b8b62c976da8886a3c8fd3a10ff3/pcsx2/CDVD/CDVD.cpp#L1784-L1786). Baseline logs and rerun scripts are under `reboot-pilot/ordered` in the native scratch root.
+
+Apply [`ps2recomp-iop-cdvd-ready.patch`](../patches/ps2recomp-iop-cdvd-ready.patch) after the IOP processor-ID patch. It routes SREADY and SDATAOUT byte reads to `IopCdvd` and gives the reset output FIFO its documented empty status. A focused regression failed before the fix; all five IOP suites passed afterward. The patched pilot cleared the poll, `CDVDMAN` returned resident after 980 instructions, and `CDVDFSV`, `FILEIO`, and `EESYNC` also returned resident. `BOOTEND` stayed clear.
+
+Residency did not prove command behavior. The first missing result is the eight-byte Read RTC reply for SCMD `0x08`, written at IOP `0x0002CE90`. The same trace also saw command `0x03` with input byte `0x00` after that. The replay has no command reply yet and continues despite the empty output. Evidence: `reboot-pilot/cdvd-ready/{red.stderr.log,green-confirmed.stderr.log,test-green.log}`.
