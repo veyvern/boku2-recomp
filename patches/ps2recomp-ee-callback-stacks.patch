@@ -1,0 +1,208 @@
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+@@ -491,52 +491,29 @@
+                                        : 0u;
+         if (stack == 0xFFFFFFFFu)
+         {
+-            if (stackSizeSigned > 0)
+-            {
+-                const uint32_t requestedSize = static_cast<uint32_t>(stackSizeSigned);
+-                if (requestedSize < PS2_RAM_SIZE)
+-                {
+-                    sp = PS2_RAM_SIZE - requestedSize;
+-                }
+-                else
+-                {
+-                    sp = PS2_RAM_SIZE;
+-                }
+-            }
+-            else
+-            {
+-                sp = PS2_RAM_SIZE;
++            sp = PS2_RAM_SIZE;
++            initialStack = sp;
++            if (stackSize != 0u && stackSize < PS2_RAM_SIZE)
++            {
++                initialStack = (sp - stackSize) & ~0xFu;
++                sp -= 0x10u; // crt0 installs this as $sp; the stack grows down from the high end.
+             }
+         }
+         else if (stack != 0u)
+         {
+-            if (stackSizeSigned > 0)
+-            {
+-                sp = stack + static_cast<uint32_t>(stackSizeSigned);
+-            }
+-            else
+-            {
+-                sp = stack;
+-            }
++            initialStack = stack;
++            sp = stack + stackSize;
+         }
+ 
+         sp &= ~0xFu;
+-        if (stack == 0xFFFFFFFFu)
+-        {
+-            initialStack = sp;
+-        }
+-        else if (stack != 0u)
+-        {
+-            initialStack = stack;
+-        }
+-
++        const GuestThread *thread = scheduler.currentThread();
++        if (stack != 0u && stackSize != 0u && stackSize < PS2_RAM_SIZE &&
++            (!thread || thread->stack != initialStack || thread->stackSize != stackSize))
++        {
++            const uint32_t end = stack == 0xFFFFFFFFu ? PS2_RAM_SIZE : initialStack + stackSize;
++            runtime->excludeAsyncCallbackStackRange(initialStack, end);
++        }
+         scheduler.setupCurrentThread(initialStack, stackSize, getRegU32(ctx, 28));
+-        if (stack != 0u && stackSize != 0u && stackSize < PS2_RAM_SIZE)
+-        {
+-            // crt0 often places the main stack in the top of RAM, where callback stacks are carved from.
+-            const uint32_t stackBase = stack == 0xFFFFFFFFu ? PS2_RAM_SIZE - stackSize : stack;
+-            runtime->excludeAsyncCallbackStackRange(stackBase, stackBase + stackSize);
+-        }
+         setReturnU32(ctx, sp);
+     }
+ 
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -4,6 +4,7 @@
+ #include "ps2_syscalls.h"
+ #include "game_overrides.h"
+ #include "ps2_runtime_macros.h"
++#include "runtime/ps2_address.h"
+ #include "runtime/gs/gs_frontend.h"
+ #include "runtime/gs/gs_cpu_backend.h"
+ #include "runtime/ee_scheduler.h"
+@@ -1043,19 +1044,15 @@
+                                    : (maxLoadedRdramEnd + kGuestHeapSafetyPad);
+     const uint32_t suggestedHeapBase = alignGuestHeapValue(paddedEnd, kGuestHeapDefaultAlignment);
+     {
+-        std::lock_guard<std::mutex> lock(m_guestHeapMutex);
++        std::scoped_lock lock(m_guestHeapMutex, m_asyncCallbackStackMutex);
++        const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+         if (!m_guestHeapConfigured)
+         {
+-            const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+             m_guestHeapSuggestedBase = std::min(suggestedHeapBase, hardLimit);
+             m_guestHeapBase = m_guestHeapSuggestedBase;
+             m_guestHeapEnd = m_guestHeapSuggestedBase;
+             m_guestHeapLimit = hardLimit;
+         }
+-    }
+-    {
+-        std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
+-        const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+         m_asyncCallbackStackFloor = std::min(std::max(hardLimit, suggestedHeapBase), PS2_RAM_SIZE);
+         m_asyncCallbackStackTop = PS2_RAM_SIZE;
+     }
+@@ -1717,7 +1714,7 @@
+ 
+ uint32_t PS2Runtime::clampGuestHeapLimit(uint32_t guestLimit) const
+ {
+-    const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
++    const uint32_t hardLimit = std::min(kGuestHeapHardLimit, m_asyncCallbackStackFloor);
+     if (guestLimit == 0u || guestLimit > hardLimit)
+     {
+         return hardLimit;
+@@ -2104,19 +2101,33 @@
+ 
+ void PS2Runtime::excludeAsyncCallbackStackRange(uint32_t base, uint32_t end)
+ {
+-    std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
+-    if (end <= m_asyncCallbackStackFloor || base >= m_asyncCallbackStackTop)
++    if (Ps2IsUncachedRamMirrorAddress(base) || Ps2IsKseg01Address(base))
++    {
++        const uint32_t physical = Ps2DirectMappedPhysicalAddress(base);
++        end -= base - physical;
++        base = physical;
++    }
++    std::scoped_lock lock(m_guestHeapMutex, m_asyncCallbackStackMutex);
++    if (base >= PS2_RAM_SIZE || end <= m_asyncCallbackStackFloor)
+     {
+         return;
+     }
+-    if (base < m_asyncCallbackStackFloor)
+-    {
+-        std::cerr << "[runtime] stack range 0x" << std::hex << base << "-0x" << end
+-                  << " covers the async callback stack area starting at 0x" << m_asyncCallbackStackFloor
+-                  << std::dec << "; callbacks may corrupt it" << std::endl;
+-        return;
+-    }
+-    m_asyncCallbackStackTop = base & ~(kGuestHeapDefaultAlignment - 1u);
++    if (end > m_asyncCallbackStackTop)
++    {
++        throw std::runtime_error("EE main stack overlaps reserved stack space");
++    }
++    const uint32_t top = base & ~(kGuestHeapDefaultAlignment - 1u);
++    // Only repartition at startup, before publishing a heap, and never cross a high ELF segment.
++    const uint32_t protectedEnd = m_guestHeapConfigured || m_asyncCallbackStackFloor > kGuestHeapHardLimit
++                                      ? m_asyncCallbackStackFloor : m_guestHeapSuggestedBase;
++    if (top < protectedEnd)
++    {
++        throw std::runtime_error("EE main stack crosses the established heap or ELF boundary");
++    }
++    // Keep the usual callback budget below the main stack, stopping at already claimed memory.
++    constexpr uint32_t budget = PS2_RAM_SIZE - kGuestHeapHardLimit;
++    m_asyncCallbackStackFloor = std::max(protectedEnd, top > budget ? top - budget : 0u);
++    m_asyncCallbackStackTop = top;
+ }
+ 
+ uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+--- a/ps2xTest/src/ps2_runtime_kernel_tests.cpp
++++ b/ps2xTest/src/ps2_runtime_kernel_tests.cpp
+@@ -802,6 +802,39 @@
+                      "callback stacks must be carved below the main thread stack");
+         });
+ 
++        tc.Run("1 MiB automatic main stack leaves disjoint callback stacks and rest-of-RAM heap", [](TestCase &t)
++        {
++            TestEnv env;
++            constexpr uint32_t mainBase = PS2_RAM_SIZE - 0x100000u;
++            constexpr uint32_t heapBase = 0x00425730u;
++            constexpr uint32_t callbackSize = 0x4000u;
++            setRegU32(env.ctx, 5, 0xFFFFFFFFu);
++            setRegU32(env.ctx, 6, 0x100000u);
++            callSyscall(0x3Cu, env.rdram.data(), &env.ctx, &env.runtime);
++            const uint32_t sp = ::getRegU32(&env.ctx, 2);
++            t.IsTrue(sp > mainBase && sp < PS2_RAM_SIZE, "the first downward-growing main frame must fit");
++
++            setRegU32(env.ctx, 4, heapBase);
++            setRegU32(env.ctx, 5, 0xFFFFFFFFu);
++            callSyscall(0x3Du, env.rdram.data(), &env.ctx, &env.runtime);
++            callSyscall(0x3Eu, env.rdram.data(), &env.ctx, &env.runtime);
++            const uint32_t heapEnd = ::getRegU32(&env.ctx, 2);
++            t.IsTrue(heapEnd > heapBase && heapEnd + 2 * callbackSize <= mainBase,
++                     "EndOfHeap must exclude both stacks");
++            t.Equals(env.runtime.guestMalloc(heapEnd - heapBase), heapBase, "the advertised heap must be usable");
++            t.Equals(env.runtime.guestMalloc(16u), 0u, "the heap cannot grow into callbacks");
++
++            const uint32_t first = env.runtime.eeScheduler().invocationStackTop();
++            t.Equals(first, mainBase - 16u, "first invocation starts immediately below the main stack");
++            setRegU32(env.ctx, 5, 0xFFFFFFFFu);
++            setRegU32(env.ctx, 6, 0x100000u);
++            callSyscall(0x3Cu, env.rdram.data(), &env.ctx, &env.runtime);
++            t.Equals(env.runtime.reserveAsyncCallbackStack(callbackSize), first - callbackSize,
++                     "repeating SetupThread must not recycle an allocated callback stack");
++            t.Equals(env.runtime.reserveAsyncCallbackStack(mainBase - heapEnd), 0u,
++                     "callback reservations cannot cross EndOfHeap");
++        });
++
+         tc.Run("ChangeThreadPriority returns the previous priority", [](TestCase &t)
+         {
+             TestEnv env;
+@@ -1260,8 +1293,8 @@
+             setRegU32(env.ctx, 6, kMainStackSize);
+             t.IsTrue(callSyscall(0x3Cu, env.rdram.data(), &env.ctx, &env.runtime),
+                      "SetupThread syscall should dispatch");
+-            t.Equals(::getRegU32(&env.ctx, 2), kExpectedStack,
+-                     "automatic main stack should start below the reserved top-of-RDRAM area");
++            t.Equals(::getRegU32(&env.ctx, 2), kInitialLoaderSp,
++                     "automatic main stack pointer should start at the high end of its extent");
+ 
+             // ReferThreadStatus can be called after many nested frames have moved $sp.
+             // It must report the initial stack recorded by SetupThread, not this live snapshot.

@@ -16,4 +16,8 @@ The callback allocation follows syscall `0x83` at guest PC `0x00219154`, with re
 
 The current workstation retains `REPRODUCE.md`, the pinned dependency list, startup patches, and the `build-tools.ps1`, `build-title.ps1`, and `run-title.ps1` scripts under `%LOCALAPPDATA%\Temp\opencode\ps2-native-id3-a25c97a`. In that directory, the verified sequence was `.\build-tools.ps1`, `.\build-title.ps1`, then `.\run-title.ps1 -Iso '<full path to my ps2 game.iso>'`. The two baseline launches and the third, instrumented launch are recorded locally; the quoted diagnostics come from `startup-blocker.stderr.log`.
 
-The next regression should exercise this exact main-stack layout and verify that the guest heap, main stack, and allocated callback stack do not overlap. Then rerun the title and record whether it advances past syscall `0x83`.
+## Callback stack fix
+
+Apply [`ps2recomp-ee-callback-stacks.patch`](../patches/ps2recomp-ee-callback-stacks.patch) with `git apply` from the pinned PS2Recomp source root. The patch places the callback arena below the main stack and caps the heap at the arena floor. For this title the heap ends at the exclusive limit `0x01E00000`, callbacks occupy `[0x01E00000, 0x01F00000)`, and the main stack occupies the top 1 MiB.
+
+The new regression reproduced the exhaustion error on the original runtime. The patched kernel and interrupt suites passed **49/49** (`scheduler-verified.tests.log`). An incremental Release build reused translated title objects and advanced past syscall `0x83` to four EE threads. In the 15-second run, ticks 240–720 sampled guest PC `0x002138C0`, return address `0x0022A588`, six VIF writes, and no DMA starts, GIF copies, or GS writes (`scheduler-verified-run.log`). The captured frame was uniformly magenta; no menu was verified. Next, identify the writer of the polled guest word at `0x0036BB00` and check whether it runs on both the PS2 reference and the Windows build.
