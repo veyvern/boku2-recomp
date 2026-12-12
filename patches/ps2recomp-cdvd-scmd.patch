@@ -1,0 +1,260 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index ec0bc8c..1590929 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -279,7 +279,7 @@ namespace ps2x::iop::detail
+                 return true;
+ 
+             case 12: // sceCdGetDiskType
+-                cpu.gpr[2] = kCdvdTypePs2Dvd;
++                cpu.gpr[2] = diskType();
+                 return true;
+ 
+             case 13: // sceCdDiskReady
+@@ -775,6 +775,11 @@ namespace ps2x::iop::detail
+         return m_impl->init(mode);
+     }
+ 
++    uint32_t IopCdvd::diskType() noexcept
++    {
++        return kCdvdTypePs2Dvd;
++    }
++
+     void IopCdvd::reset() noexcept
+     {
+         m_impl->reset();
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.h b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+index 4a66aac..cf091e5 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.h
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+@@ -33,6 +33,7 @@ namespace ps2x::iop::detail
+ 
+         void reset() noexcept;
+         uint32_t init(uint32_t mode);
++        [[nodiscard]] static uint32_t diskType() noexcept;
+ 
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] std::optional<CompletionCallback> takeCompletionCallback() noexcept;
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index 078458f..9f73eb1 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -18,6 +18,7 @@ namespace ps2x::iop::detail
+     {
+         constexpr uint32_t kIopHeapSid = 0x80000003u;
+         constexpr uint32_t kCdvdInitSid = 0x80000592u;
++        constexpr uint32_t kCdvdScmdSid = 0x80000593u;
+     }
+ 
+     IopRpcBridge::IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept
+@@ -39,6 +40,7 @@ namespace ps2x::iop::detail
+         // shortcut: Heap is bind-only until its cold-boot calls are needed.
+         registerColdBootServer(kIopHeapSid);
+         registerColdBootServer(kCdvdInitSid);
++        registerColdBootServer(kCdvdScmdSid);
+     }
+ 
+     void IopRpcBridge::registerColdBootServer(uint32_t sid)
+@@ -402,7 +404,8 @@ namespace ps2x::iop::detail
+             // SifRpcRendPkt: keep the request packet and client pointers verbatim.
+             std::array<uint32_t, kRpcPacketSize / sizeof(uint32_t)> reply{
+                 kRpcPacketSize, 0u, kRpcEnd, 0u, 0u, command[5], 0u, command[7], command[2]};
+-            if (command[2] == kRpcBind && (command[8] == kIopHeapSid || command[8] == kCdvdInitSid))
++            if (command[2] == kRpcBind &&
++                (command[8] == kIopHeapSid || command[8] == kCdvdInitSid || command[8] == kCdvdScmdSid))
+             {
+                 const auto server = m_servers.find(command[8]);
+                 if (server != m_servers.end())
+@@ -414,26 +417,57 @@ namespace ps2x::iop::detail
+             }
+             else if (command[2] == kRpcCall)
+             {
+-                const auto server = m_servers.find(kCdvdInitSid);
+-                std::array<uint32_t, 4> result{};
+                 const uint32_t receive = command[10];
+-                // shortcut: only the synchronous CDVD Init function 0, mode 0 is verified.
+-                if (server == m_servers.end() || !server->second.coldBoot ||
+-                    command[13] != server->second.serverData ||
+-                    (command[0] >> 8u) != sizeof(uint32_t) ||
+-                    command[1] != server->second.buffer ||
+-                    command[8] != 0u || command[9] != sizeof(uint32_t) ||
+-                    receive == 0u || command[11] != sizeof(result) || command[12] != 1u)
+-                    return;
+-
++                const uint32_t receiveSize = command[11];
++                const uint32_t sendSize = command[9];
+                 // SifRpcCallPkt's rmode=1 requests RPC_END after the data DMA.
+-                const uint32_t mode = m_memory.read32(server->second.buffer);
+-                if (mode != 0u || !m_host.readGuest(receive, result.data(), sizeof(result)))
++                if (receive == 0u || command[12] != 1u || (command[0] >> 8u) != sendSize)
+                     return;
+-                result = {cdvd.init(mode)};
+-                if (!m_host.writeGuest(receive, result.data(), sizeof(result)))
+-                    return;
+-                reply[0] |= static_cast<uint32_t>(sizeof(result)) << 8u;
++
++                const auto scmd = m_servers.find(kCdvdScmdSid);
++                if (scmd != m_servers.end() && scmd->second.coldBoot && command[13] == scmd->second.serverData)
++                {
++                    auto &server = scmd->second;
++                    const uint32_t function = command[8];
++                    if (receiveSize != sizeof(uint32_t))
++                        return;
++
++                    // shortcut: only the observed GetDiskType / mode-2 Mmode sequence is verified.
++                    if (function == 0x03u && sendSize == 0u && command[1] == 0u)
++                    {
++                        const uint32_t result = cdvd.diskType();
++                        if (!m_host.writeGuest(receive, &result, sizeof(result)))
++                            return;
++                        server.coldScmdResult = result;
++                    }
++                    else if (function == 0x22u && sendSize == sizeof(uint32_t) && command[1] == server.buffer &&
++                             m_memory.read32(server.buffer) == 2u && server.coldScmdResult)
++                    {
++                        // BIOS rejects 0x22 and returns its existing result without changing the media mode.
++                        if (!m_host.writeGuest(receive, &*server.coldScmdResult, sizeof(uint32_t)))
++                            return;
++                    }
++                    else
++                        return;
++                }
++                else
++                {
++                    const auto server = m_servers.find(kCdvdInitSid);
++                    std::array<uint32_t, 4> result{};
++                    // shortcut: only the synchronous CDVD Init function 0, mode 0 is verified.
++                    if (server == m_servers.end() || !server->second.coldBoot ||
++                        command[13] != server->second.serverData || command[1] != server->second.buffer ||
++                        command[8] != 0u || sendSize != sizeof(uint32_t) || receiveSize != sizeof(result))
++                        return;
++
++                    const uint32_t mode = m_memory.read32(server->second.buffer);
++                    if (mode != 0u || !m_host.readGuest(receive, result.data(), sizeof(result)))
++                        return;
++                    result = {cdvd.init(mode)};
++                    if (!m_host.writeGuest(receive, result.data(), sizeof(result)))
++                        return;
++                }
++                reply[0] |= receiveSize << 8u;
+                 reply[1] = receive;
+             }
+             else
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 9618e25..9395605 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -4,6 +4,7 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <optional>
+ #include <unordered_map>
+ 
+ namespace ps2x::iop
+@@ -75,6 +76,7 @@ namespace ps2x::iop::detail
+             uint32_t queue = 0;
+             int priority = -1;
+             bool coldBoot = false;
++            std::optional<uint32_t> coldScmdResult;
+         };
+ 
+         IopHost &m_host;
+diff --git a/ps2xTest/src/ps2_sif_dma_tests.cpp b/ps2xTest/src/ps2_sif_dma_tests.cpp
+index 1208b13..494f434 100644
+--- a/ps2xTest/src/ps2_sif_dma_tests.cpp
++++ b/ps2xTest/src/ps2_sif_dma_tests.cpp
+@@ -476,7 +476,7 @@ void register_ps2_sif_dma_tests()
+             t.IsTrue(readReply() == miss, "heap bind after reboot must complete with null server and buffers");
+         });
+ 
+-        tc.Run("SIF cold CDVD Init binds and returns data before RPC completion", [](TestCase &t)
++        tc.Run("SIF cold CDVD Init and SCMD return data before RPC completion", [](TestCase &t)
+         {
+             TestEnv env;
+             constexpr uint32_t kPacket = 0x00020480u;
+@@ -486,6 +486,7 @@ void register_ps2_sif_dma_tests()
+             constexpr uint32_t kClient = 0x00020900u;
+             constexpr uint32_t kRequest = 0x20020480u;
+             constexpr uint32_t kCdvdInitSid = 0x80000592u;
++            constexpr uint32_t kCdvdScmdSid = 0x80000593u;
+             constexpr uint32_t kEnd = 0x80000008u;
+             constexpr uint32_t kBind = 0x80000009u;
+             constexpr uint32_t kCall = 0x8000000Au;
+@@ -548,6 +549,56 @@ void register_ps2_sif_dma_tests()
+             t.IsTrue(reply == callReply, "CALL completion names the original packet, client and data destination");
+             t.IsTrue(result == std::array<uint32_t, 4>{1u, 0u, 0u, 0u}, "mode 0 writes the entire CDVD reply");
+ 
++            auto scmdBind = bind;
++            scmdBind[8] = kCdvdScmdSid;
++            send(iopCommand, scmdBind);
++            read(reply, kEeReceive);
++            const uint32_t scmdDescriptor = reply[9];
++            const uint32_t scmdBuffer = reply[10];
++            const std::array<uint32_t, 16> scmdBindReply{
++                64u, 0u, kEnd, 0u, 0u, kRequest, 0u, kClient, kBind, scmdDescriptor, scmdBuffer};
++            t.IsTrue(reply == scmdBindReply && scmdDescriptor != 0u && scmdBuffer != 0u &&
++                         scmdDescriptor != descriptor && scmdBuffer != buffer, "SCMD binds to its own cold provider");
++
++            const std::array<uint32_t, 16> diskType{
++                64u, 0u, kCall, 0u, 6u, kRequest, 3u, kClient, 0x03u, 0u, kResult, 4u, 1u, scmdDescriptor};
++            const std::array<uint32_t, 16> mmode{
++                64u | (4u << 8u), scmdBuffer, kCall, 0u, 6u, kRequest, 3u, kClient,
++                0x22u, 4u, kResult, 4u, 1u, scmdDescriptor};
++            const std::array<uint32_t, 16> scmdCallReply{
++                64u | (4u << 8u), kResult, kEnd, 0u, 0u, kRequest, 0u, kClient, kCall};
++            auto checkUnsupported = [&](uint32_t destination, const auto &packet, uint32_t extraDestination = 0u)
++            {
++                std::memset(env.rdram.data() + kEeReceive, 0, sizeof(reply));
++                writeGuestU32(env.rdram.data(), kResult, 0xA5A5A5A5u);
++                send(destination, packet, extraDestination);
++                t.Equals(readGuestU32(env.rdram.data(), kEeReceive + 8u), 0u, "unsupported SCMD does not complete");
++                t.Equals(readGuestU32(env.rdram.data(), kResult), 0xA5A5A5A5u, "unsupported SCMD leaves EE result alone");
++            };
++
++            writeGuestU32(env.rdram.data(), kMode, 2u);
++            checkUnsupported(iopCommand, mmode, scmdBuffer);
++            writeGuestU32(env.rdram.data(), kResult + 4u, 0xA5A5A5A5u);
++            send(iopCommand, diskType);
++            read(reply, kEeReceive);
++            t.IsTrue(reply == scmdCallReply, "GetDiskType completes without a send DMA");
++            t.Equals(readGuestU32(env.rdram.data(), kResult), 0x14u, "GetDiskType returns the PS2 DVD type");
++
++            auto unsupported = diskType;
++            unsupported[8] = 0x04u;
++            checkUnsupported(iopCommand, unsupported);
++            unsupported = mmode;
++            unsupported[12] = 0u;
++            checkUnsupported(iopCommand, unsupported, scmdBuffer);
++            writeGuestU32(env.rdram.data(), kMode, 1u);
++            checkUnsupported(iopCommand, mmode, scmdBuffer);
++            writeGuestU32(env.rdram.data(), kMode, 2u);
++            send(iopCommand, mmode, scmdBuffer);
++            read(reply, kEeReceive);
++            t.IsTrue(reply == scmdCallReply, "Mmode completes the verified mode-2 call");
++            t.Equals(readGuestU32(env.rdram.data(), kResult), 0x14u, "Mmode retains the previous SCMD result");
++            t.Equals(readGuestU32(env.rdram.data(), kResult + 4u), 0xA5A5A5A5u, "SCMD writes exactly one word");
++
+             ps2_stubs::sceSifRebootIop(env.rdram.data(), &env.ctx, &env.runtime);
+             const uint32_t rebootCommand = getIopCommandAddress();
+             send(rebootCommand, init);
+@@ -558,6 +609,19 @@ void register_ps2_sif_dma_tests()
+             std::memset(env.rdram.data() + kEeReceive, 0, sizeof(reply));
+             send(rebootCommand, call, buffer);
+             t.Equals(readGuestU32(env.rdram.data(), kEeReceive + 8u), 0u, "a stale cold descriptor cannot complete a call");
++            send(rebootCommand, scmdBind);
++            read(reply, kEeReceive);
++            t.IsTrue(reply == bindMiss, "reboot discards the cold SCMD provider");
++            checkUnsupported(rebootCommand, diskType);
++
++            env.runtime.enableColdBootIopServices();
++            send(rebootCommand, scmdBind);
++            read(reply, kEeReceive);
++            auto freshMmode = mmode;
++            freshMmode[1] = reply[10];
++            freshMmode[13] = reply[9];
++            t.IsTrue(freshMmode[1] != 0u && freshMmode[13] != 0u, "fresh cold boot registers SCMD again");
++            checkUnsupported(rebootCommand, freshMmode, freshMmode[1]);
+         });
+ 
+         tc.Run("sceSifExitCmd restores default boot-ready SIF registers", [](TestCase &t)
