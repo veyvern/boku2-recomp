@@ -20,7 +20,9 @@ This is a launch command built in EE memory. Delivery to VIF1 requires a DMA cha
 
 The hash-matching ELF contains `4C 00 00 40 FF 02 00 00` at file offset `0x153270`, the first eight bytes of the first upload to VU1 slot 0. This is the expected slot content if the upload completed and nothing overwrote it before launch.
 
-No runnable PS2 reference was found in the local Windows and WSL checks, so there is no runtime trace yet. In a debugger-capable reference with threaded VU1 execution disabled, capture `$s0` at EE `0x00110674` to identify this builder's launch tag. Track that tag through VIF1 DMA with `CHCR.TTE` set, then read slot 0 at its `MSCAL 0` dispatch and compare the eight bytes above. Matching the tag address distinguishes this launch from the other builder.
+Official portable PCSX2 v2.8.2 accepted the local SCPH-39001 USA v01.60 BIOS and executed `cdrom0:\SCPS_150.26;1` at guest entry `0x00100008` (serial `SCPS-15026`, emulator CRC `CE128B18`). The Windows reference run used D3D12 with MTVU disabled and exited cleanly after about 19 seconds. The log proves entry execution; a rendered menu was not verified. Local evidence: `%TEMP%\opencode\pcsx2-reference-f630592b\retail-boot.emulog.txt`, lines 38, 53–55, 65–79, and 92–94.
+
+The retail build did not expose the VIF1 tag-transfer trace, and its EE debugger rejected reads of VU1 micro-memory. For a reference build with access to both, capture `$s0` at EE `0x00110674` with MTVU disabled to identify this builder's launch tag. Track that tag through VIF1 DMA with `CHCR.TTE` set, then read slot 0 at its `MSCAL 0` dispatch and compare the eight bytes above. Matching the tag address distinguishes this launch from the other builder. Delivery and slot contents remain unverified.
 
 ## Other bounded candidates
 
