@@ -1,8 +1,8 @@
-# Boku no Natsuyasumi 2 Windows port research
+# Boku no Natsuyasumi 2 Windows Port
 
 ## Status
 
-Static feasibility analysis completed on 2026-12-12. The next milestone is a build-specific function map and a controlled Windows bring-up. A translated build, game boot, frame comparison, and save/load test are still pending. The repository contains analysis and setup notes. Keep the disc image, extracted game files, firmware, and generated output local.
+Static feasibility analysis completed on 2026-12-12. The next milestone is a build-specific function map and a controlled Windows bring-up. A translated build, game boot, frame comparison, and save/load test are still pending. Build and verification work is tracked in the [private Windows port repository](https://github.com/veyvern/boku2-windows-port). Commit project-owned port source, build files, tests, and milestone notes here as they are produced. Keep the original disc image, extracted game files, firmware, and private local artifacts outside version control.
 
 ## Local input and exact build
 
@@ -41,4 +41,4 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 1. Recover and verify the function map. Check entry `0x00100008`, the register-access sites above, and the code that uploads vector overlays. Record function ranges and unresolved indirect calls by executable hash.
 2. Assess an x64 bring-up with the upstream runtime. If authorized to run the local title, get to the first rendered menu and capture the first reproducible unsupported operation, including guest PC, address or service ID, and expected behavior from a reference run.
-3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit original analysis, build notes, and permitted source changes. Store local artifacts outside version control.
+3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.

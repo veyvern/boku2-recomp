@@ -1,10 +1,10 @@
-# AGENTS.md — PS2 Windows Port Research
+# AGENTS.md — PS2 Windows Port
 
 Read [README.md](README.md) for the verified disc and executable identity, hardware findings, reproduction commands, and the checkpoint for the next agent. Keep this file focused on coordination. Record new technical evidence in the handoff or a short, linked milestone note.
 
 ## Goal and current baseline
 
-Assess a native Windows path for the PS2 build that boots `SCPS_150.26`. Preserve the PS2 reference behavior in rendering, cutscenes, audio, input, and saves. Establish correctness before making performance claims.
+Develop and verify a native Windows port of the PS2 build that boots `SCPS_150.26`. Preserve the PS2 reference behavior in rendering, cutscenes, audio, input, and saves. Establish correctness before making performance claims.
 
 - **Current milestone** — recover a build-specific EE function map and locate the calls that upload vector-unit code. Check the entry at `0x00100008` and the known hardware access sites in the README.
 - **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
@@ -46,6 +46,6 @@ Label the evidence origin as **static artifact**, **source**, **build/test**, **
 - **Context Mode** for large logs or evidence files. Print the selected addresses, counters, or failure lines. Keep raw captures local.
 - **ProjectMem** when connected to this project. Follow the user's logging rules for issues, attempts, fixes, decisions, and gotchas. Use the exact project identity and avoid sensitive or bulky content.
 - **Principles and Ponytail** for small, complete changes. Reuse existing runtime behavior, trace callers, and verify a focused check before changing a subsystem.
-- **GitHub** — the project remote is the private [`veyvern/boku2-windows-port-research`](https://github.com/veyvern/boku2-windows-port-research) repo. Verify the `veyvern` account and remote before authorized pushes. Stage explicit paths and keep commits small. Keep disc images, extracted files, firmware, saves, credentials, and generated evidence in local storage outside tracked files.
+- **GitHub** — the project remote is the private [`veyvern/boku2-windows-port`](https://github.com/veyvern/boku2-windows-port) repo. Verify the `veyvern` account and remote before authorized pushes. Stage explicit paths and use this repo for project-owned port source, build files, tests, and progress notes. Keep commits small and include how each milestone was verified. Keep disc images, extracted files, firmware, saves, credentials, and generated evidence in local storage outside tracked files.
 
 At a handoff, leave the next agent the baseline, what changed, what was verified, and the smallest pending check. A handoff records state and scope. Runtime and publishing actions follow the current user's authorization.
