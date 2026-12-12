@@ -26,4 +26,8 @@ The new regression reproduced the exhaustion error on the original runtime. The 
 
 Static analysis of the pinned ELF found that the initializer sends system command `0x80000002` at `0x002138B4`, then polls SIF software register 0 at `0x0036BB00` until it becomes nonzero. The receive table installs `0x002199E0` for `SET_SREG` (`0x80000001`). That handler reads the register index and value at packet offsets `0x10` and `0x14` and stores at `0x002199F8` to `0x0036BB00 + 4*index`. This identifies an expected writer; neither reference nor native delivery has been observed.
 
+An instrumented native run found an earlier failure: SIF register `4` returned ready (`0x00020000`), but register `2` (`SIF_REG_SUBADDR`) had no entry and returned zero at guest return PC `0x00219C6C`. IOP readback confirmed that both `0x80000002` packets landed at address zero: a 20-byte option-0 packet advertising EE receive buffer `0x0036B900`, followed by a 16-byte option-1 packet. Pinned `ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp:89–104` initializes the ready flag without publishing the IOP receive address. Local evidence: `sif-startup-probe/run.stderr.log` and `run.stdout.log` under the same scratch root.
+
+Next, identify the IOP command consumer and how it publishes its buffer. Publishing a nonzero address alone does not establish command handling. On the PS2 reference, inspect the register `2` result at `0x00219C6C` before tracing the reply.
+
 On the PS2 reference, break at `0x002199F8` after the send and capture the incoming command, index, `$v0` (destination), and `$v1` (value). The expected hit writes a nonzero value to `0x0036BB00` for index 0. If startup returns to `0x0022A588` without that hit, use a write watchpoint on the word to identify the actual writer.
