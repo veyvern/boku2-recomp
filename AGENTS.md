@@ -10,7 +10,7 @@ The port is complete when it builds and launches on the owner's Windows PC, reac
 
 **Implementation approach:** Keep the game's Emotion Engine code statically recompiled to native C++. Use targeted runtime implementations for the verified pre-reboot BIOS services. At the title's first IOP reboot, let the built-in IOP runtime load the original modules from the local disc image in their original order. Use PCSX2 and the BIOS as development references. Add further service replacements only where a confirmed gap requires them.
 
-- **Current milestone** — submit the title's [first IOP reset request](notes/native-startup.md#cdvd-scmd-before-the-first-iop-reboot) and verify that the original disc modules start in the native runtime. The native build matches both cold CDVD SCMD replies. The mapped VU1 launch remains open.
+- **Current milestone** — match the title's [first IOP reboot](notes/native-startup.md#first-iop-reboot-request) and verify that the original disc modules start in the native runtime. The native build delivers the reset request and waits at `BOOTEND`. The mapped VU1 launch remains open.
 - **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
 - **Evidence status** — the Windows x64 title built and reached guest entry. A rendered title menu, frame comparison, and save round trip are pending.
 
