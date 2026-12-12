@@ -62,3 +62,9 @@ Reference evidence: `heap-full-boot.emulog.txt` and `heap-*.png` under `%LOCALAP
 Apply [`ps2recomp-sif-bind.patch`](../patches/ps2recomp-sif-bind.patch) after the callback stack and SIF startup patches. The cold-boot provider advertises IOP Heap from allocated IOP RAM without a BIOS. Guest IOP reboot clears it. A separate post-reboot probe confirmed that the disc `FILEIO` registration subsequently answers with its own descriptor and buffer.
 
 The SIF DMA suite passed **12/12** with the patch; the new regression failed on the baseline. The native game stored the reply in client `0x0036AC40`, consumed the signal on semaphore `9`, and left the bind retry at `0x00217DCC` with zero IOP modules loaded. The next bind requests SID `0x80000592` from `0x0021E1C4` with client `0x0036E768`; the main thread waits on semaphore `10` at `0x00213EB0`. No heap operation or menu was reached. Local evidence: `sif-bind-fix/tests-red.log`, `tests-green.log`, and `trace-followup.stderr.log`.
+
+### Second bind: CDVD Init
+
+[PS2SDK identifies](https://github.com/ps2dev/ps2sdk/blob/master/ee/rpc/cdvd/src/libcdvd.c) SID `0x80000592` as `CD_SERVER_INIT`. The title's `sceCdInit` path binds at `0x0021E1BC` and, once a server is present, calls RPC function 0 at `0x0021E250` with a 4-byte mode and a 16-byte reply. The first call uses mode 0 before `IOPCONF.CNF` is read. Both the BIOS and the later disc image contain distinct `CDVDFSV` modules which statically register this SID; the initial provider is inferred to be the BIOS module. The existing native EE stub does not cover the title's raw SIF message path.
+
+The next reference check is to capture the first successful client's descriptor and function-0 reply before implementing the cold-boot service in the native runtime.
