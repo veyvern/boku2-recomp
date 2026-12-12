@@ -1,0 +1,51 @@
+# AGENTS.md — PS2 Windows Port Research
+
+Read [README.md](README.md) for the verified disc and executable identity, hardware findings, reproduction commands, and the checkpoint for the next agent. Keep this file focused on coordination. Record new technical evidence in the handoff or a short, linked milestone note.
+
+## Goal and current baseline
+
+Assess a native Windows path for the PS2 build that boots `SCPS_150.26`. Preserve the PS2 reference behavior in rendering, cutscenes, audio, input, and saves. Establish correctness before making performance claims.
+
+- **Current milestone** — recover a build-specific EE function map and locate the calls that upload vector-unit code. Check the entry at `0x00100008` and the known hardware access sites in the README.
+- **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
+- **Evidence status** — the disc and ELF have been inspected statically. A Windows build, game boot, frame comparison, and save round trip are pending.
+
+## Organized identities
+
+Use these role labels in assignments and handoffs. They describe work ownership. A single agent can switch roles at a handoff. When delegation is requested, assign self-contained scopes and give each worker an explicit artifact or file boundary.
+
+| Identity | Owns | Hands off |
+| --- | --- | --- |
+| **[IDENTITY 1 — SENIOR ENGINEER / COORDINATOR]** | Scope, exact input and upstream pins, milestone tracking, integration, verification, and GitHub. Runs routine build and tooling tasks when scoped. Keeps a single authoritative handoff. | One bounded question and its acceptance check. Integrates evidence from Identities 2 and 3 and owns any approved commit or push. |
+| **[IDENTITY 2 — SENIOR REVERSE ENGINEER]** | ELF and IRX structure, function boundaries, guest addresses, vector microprogram uploads, MMIO, and IOP service evidence. Use REA and standalone PS2-capable Ghidra as appropriate. | A hash-bound function map with guest addresses, references, and unresolved indirect calls. Share a small set of decisive findings suitable for runtime work. |
+| **[IDENTITY 3 — SENIOR SYSTEMS / RENDERING / PERFORMANCE ENGINEER]** | PS2Recomp integration assessment, VIF/VU/GIF/GS and DMA parity, I/O and movie behavior, and frame pacing. Compares against a local PS2 reference when runtime tests are in scope. | The smallest proposed runtime change or measured compatibility result, with a regression check, first divergence, and remaining unknowns. |
+
+Identity 2 owns the function-map milestone. Identity 3 can independently review pinned upstream runtime coverage while the map is being built. Address-specific runtime experiments depend on Identity 2's verified mapping. Identity 1 reconciles results and updates the checkpoint. Give overlapping files to one writer.
+
+Use the current coding model for routine work. Escalate complex cross-subsystem reasoning or repeated inconclusive probes when a stronger model is available and authorized. Use the actual model name in a handoff when it matters. Keep related checks together, report deltas, and save the checkpoint before quota runs out.
+
+## Milestone and handoff format
+
+Keep one main question per assignment. Use a small test that can change the decision. Record the limits of the test alongside its result.
+
+```text
+[IDENTITY <1|2|3> — <role>] [MODEL <actual, if relevant>]
+Goal — one decision or deliverable
+Grounding — README locator, ELF SHA-256, upstream commit, prior result
+Scope — artifact or files owned, authority for any runtime or external action
+Proof — command or observation, expected signal, falsifier, stop condition
+Handoff — result, exact changed paths or addresses, evidence locator, blocker, next probe
+```
+
+Label the evidence origin as **static artifact**, **source**, **build/test**, **runtime**, or **third-party**. Label claims **observed**, **inferred**, or **unknown**. A boot, menu, or first frame proves only that milestone. For runtime checks, record the exact build, scene, settings, phase reached, and first divergence. Pair performance comparisons with a correctness check.
+
+## Tools and project workflow
+
+- **REA 7.1.0** for local artifact inspection. The Windows REA Ghidra adapter rejected the MIPS ELF. Use REA's raw code scan for register evidence and standalone PS2-capable Ghidra for deeper function recovery. Check the file hash before carrying addresses across sessions.
+- **Tokless and CodeGraph** for indexed source. Use `codegraph_explore` for callers and runtime flows when an index is available. CodeGraph applies to PS2Recomp source. Use binary tools for the ISO and ELF.
+- **Context Mode** for large logs or evidence files. Print the selected addresses, counters, or failure lines. Keep raw captures local.
+- **ProjectMem** when connected to this project. Follow the user's logging rules for issues, attempts, fixes, decisions, and gotchas. Use the exact project identity and avoid sensitive or bulky content.
+- **Principles and Ponytail** for small, complete changes. Reuse existing runtime behavior, trace callers, and verify a focused check before changing a subsystem.
+- **GitHub** — the project remote is the private [`veyvern/boku2-windows-port-research`](https://github.com/veyvern/boku2-windows-port-research) repo. Verify the `veyvern` account and remote before authorized pushes. Stage explicit paths and keep commits small. Keep disc images, extracted files, firmware, saves, credentials, and generated evidence in local storage outside tracked files.
+
+At a handoff, leave the next agent the baseline, what changed, what was verified, and the smallest pending check. A handoff records state and scope. Runtime and publishing actions follow the current user's authorization.
