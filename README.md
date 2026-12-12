@@ -10,6 +10,8 @@ Static feasibility analysis and the first build-specific function map are comple
 - The pinned PS2Recomp CSV loader and its original section/address helpers were compiled into an isolated x64 test harness. With the ELF’s EE `.text` bounds supplied, the actual CSV loaded 28,621 unique starts and skipped 71 outside that section. The entry `0x00100008–0x001000B4` survived. This verifies CSV intake under those bounds. A full PS2Recomp integration test is still pending.
 - The packet at `0x00252260` is a RET DMA tag with QWC 986 and eight `MPG` uploads totaling 1,965 VU instructions. The first command starts in the upper tag half, so tag transfer matters. The pinned runtime has a source path for that layout. The upload packet contains no `MSCAL` or `MSCALF`. The mapped caller, lane table, and DMA register setup statically resolve to VIF1 with tag transfer enabled. Confirm that state on a reference run and locate the separate launch.
 
+The [Windows GS smoke test](notes/windows-gs-smoke.md) verified 2,048 pixels of an original synthetic frame through the pinned C++ CPU backend. This establishes framebuffer output in a headless x64 build. Window presentation and title startup are unverified.
+
 ## Local input and exact build
 
 - Disc image: `my ps2 game.iso` in the parent directory on the original workstation. Size 3,576,135,680 bytes.
