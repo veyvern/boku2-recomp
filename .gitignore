@@ -1,0 +1,33 @@
+# Original and extracted game data
+*.iso
+*.chd
+*.cso
+*.cue
+*.bin
+*.img
+*.elf
+*.irx
+*.pss
+*.xwb
+*.bios
+*.rom
+*.ps2
+scps_150.26
+system.cnf
+bios/
+disc/
+assets/
+modules/
+movie/
+map/
+bgm/
+local/
+
+# Generated analysis and builds
+.codegraph/
+.projectmem/
+build/
+out/
+scratch/
+*.gpr
+*.rep/

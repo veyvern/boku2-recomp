@@ -1,0 +1,44 @@
+# Boku no Natsuyasumi 2 Windows port research
+
+## Status
+
+Static feasibility analysis completed on 2026-12-12. The next milestone is a build-specific function map and a controlled Windows bring-up. A translated build, game boot, frame comparison, and save/load test are still pending. The repository contains analysis and setup notes. Keep the disc image, extracted game files, firmware, and generated output local.
+
+## Local input and exact build
+
+- Disc image: `my ps2 game.iso` in the parent directory on the original workstation. Size 3,576,135,680 bytes.
+- `SYSTEM.CNF` selects `cdrom0:\SCPS_150.26;1`, version `1.03`, video mode `NTSC`. The serial identifies the Japanese PS2 release of Boku no Natsuyasumi 2. Use the executable hash to identify this exact build. [PS2 serial listing](https://playstationdev.wiki/ps3/PS2_Emulation/PS2_Games_Masterlist)
+- Boot ELF: `scps_150.26`, 1,751,788 bytes, ELF32 little-endian MIPS executable, entry `0x00100008`, flags `0x20924001`. SHA-256 `ecdac5741e092099e08834ea16b785cdfd70bc750855caa6c4dd28fc689cb6b1`.
+- `.text` begins at file offset `0x1000` and virtual address `0x00100000`. Length `0x15225c` (1,385,052 bytes). `.vutext` is `0x4850` bytes at file offset `0x153260`. Ten `.DVP.overlay.*` sections and their tables also remain in the file. The ELF has no `.symtab`.
+
+## Hardware dependencies and Windows work
+
+| Area | Evidence in this build | Windows work |
+| --- | --- | --- |
+| Emotion Engine, timing and interrupts | R5900-family boot ELF. A store at `0x00124FE0` targets EE timer 0 mode at `0x10000010`. The scan also found interrupt controller and scratchpad DMA accesses. | Translate the EE code to x64 and preserve guest addresses, scratchpad, DMA completion, timer events, interrupts, and frame pacing. Recover function boundaries and indirect dispatch for this stripped build. |
+| GS graphics, VIF, vector units and DMA | `.vutext`, DVP overlays and `DobVuSetReg` diagnostics. A store at `0x0020B150` targets VIF1 at `0x10003C10`. A store at `0x0020BF50` targets the GIF DMA channel control at `0x1000A000`. Code at `0x00106834` forms the GS control/status register address `0x12001000`. | Reuse the runtime's VIF/GIF/GS paths and verify this game's vector microprogram uploads, GIF command order, texture and framebuffer behavior, and synchronization. Only replace paths that fail parity checks. |
+| Movies and the IPU | `movie/*.pss`, a `sceMpegGetPicture` diagnostic, and IPU/DMA register traffic. A store at `0x0023EA34` targets IPU control at `0x10002010`. | Validate IPU compatibility for the movie path. If it falls short, replace movie playback at a stable boundary with a host decoder that preserves timing, audio sync and skip behavior. |
+| IOP, audio and controller | Disc ships `ioprp242.img`, `rxsnddrv.irx`, `libsd.irx`, `padman.irx`, and `sio2man.irx`. The sound driver contains `libsd`, `sifcmd`, and PCM/ADPCM streaming diagnostics. The pad module contains `sio2man` and SIF DMA diagnostics. The disc has `bgm/*.xwb` audio banks. | Exercise the IOP module loader and SIF/RPC paths before adding hooks. Validate the sound driver's commands, streaming, and mixing. Back the pad service with host controller input and preserve button and axis semantics. |
+| Storage and disc reads | `mcman.irx`, `mcserv.irx`, and memory-card format and slot diagnostics. The ELF references `cdrom0:` and `/boku2.img`. The image contains `boku2.img`, `map/*.bin`, and movie/audio assets. | Map disc reads to a local image or validated asset resolver, preserving seek semantics and asynchronous completion. Back memory-card calls with local saves and test slot discovery, writes, reloads, and error handling. |
+
+Register names were cross-checked against the [PS2 hardware map](https://israpps.github.io/ps2tek/). Instruction addresses are guest virtual addresses. Register matches are static observations. Embedded strings and shipped modules establish that the support code is present. Gameplay reachability and exhaustiveness remain unverified.
+
+## PS2Recomp fit
+
+Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.com/ran-j/PS2Recomp/tree/a25c97a4284aab547cbf6f50758238c8cf4ac827).
+
+- The translator targets the EE/R5900 and has support for MMI and VU0 macro instructions. The loader accepts ELF32 little-endian MIPS executables. The runtime already handles pieces of the GIF DMA chains, VIF0/VIF1 transfers, and IOP module loading. These paths are a useful starting point. [Project README](https://github.com/ran-j/PS2Recomp/blob/a25c97a4284aab547cbf6f50758238c8cf4ac827/README.md)
+- CodeGraph traced the GIF kick through `PS2Runtime::kickGifDmaChainFromMMIO` and queued transfers through `PS2Memory::processPendingTransfers`. It also found an MCSERV fallback whose shown directory handler can report zero entries. Treat title-specific VU/GS parity, IPU playback, audio RPC, and memory-card enumeration as open checks. [Runtime code](https://github.com/ran-j/PS2Recomp/tree/a25c97a4284aab547cbf6f50758238c8cf4ac827/ps2xRuntime/src/lib) · [MCSERV fallback](https://github.com/ran-j/PS2Recomp/blob/a25c97a4284aab547cbf6f50758238c8cf4ac827/ps2xIOP/src/modules/mcserv.cpp)
+- Graphics is the biggest technical risk because both vector microprograms and GS-specific command traffic are present. A successful EE compile alone leaves this work open. The firmware dump is unnecessary for reproducing this static analysis.
+
+## Reproduce the checks
+
+1. Run `7z e -tiso -so "<path to ISO>" SYSTEM.CNF` and verify the boot member. For selective extraction use `7z e -tiso "<path to ISO>" "-o<local scratch directory>" scps_150.26`. Use `-tiso` because auto-detection reported a header warning, while the explicit ISO reader returned the boot config successfully. Verify the ELF hash before reusing any address in this document.
+2. With REA 7.1.0, run `inspect_firmware_mmio` on the carved `.text` bytes as `mips32le` at `0x100000`. Supply a PS2 register map or filter returned addresses against PS2Tek. Page the `firmware-mmio` access view and distinguish loads/stores from address materialization. The scan examined 346,263 aligned words. It misses computed addresses and instructions outside its decoder, and it cannot establish runtime execution. [REA MMIO documentation](https://github.com/morluto/rea/blob/main/docs/guides/firmware/firmware-mmio.md)
+3. REA’s Windows Ghidra adapter rejected this MIPS ELF. Use standalone PS2-capable Ghidra for the function map. Verify the chosen processor profile against the known entry and register sites, then use PS2Recomp's exporter to generate a build-specific TOML and CSV. [Ghidra exporter](https://github.com/ran-j/PS2Recomp/blob/a25c97a4284aab547cbf6f50758238c8cf4ac827/ps2xRecomp/tools/ghidra/ExportPS2Functions.java)
+
+## Next milestones
+
+1. Recover and verify the function map. Check entry `0x00100008`, the register-access sites above, and the code that uploads vector overlays. Record function ranges and unresolved indirect calls by executable hash.
+2. Assess an x64 bring-up with the upstream runtime. If authorized to run the local title, get to the first rendered menu and capture the first reproducible unsupported operation, including guest PC, address or service ID, and expected behavior from a reference run.
+3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit original analysis, build notes, and permitted source changes. Store local artifacts outside version control.
