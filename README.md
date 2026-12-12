@@ -15,6 +15,7 @@ The [Windows GS smoke test](notes/windows-gs-smoke.md) verified 2,048 pixels of 
 ## Local input and exact build
 
 - Disc image: `my ps2 game.iso` in the parent directory on the original workstation. Size 3,576,135,680 bytes.
+- Disc SHA-256: `12a906c0eb77af89bf64729a6d1241a1f9481973d1d85744a0d54e364de095c2`. `7z t -tiso` read all 926 ISO 9660 files successfully and warned about 373,587,968 bytes after the declared volume (offset `3202547712`). All file extents reachable from the primary ISO 9660 directory fit within the volume. The tail contains nonzero data of unknown purpose; preserve the full image as the reference.
 - `SYSTEM.CNF` selects `cdrom0:\SCPS_150.26;1`, version `1.03`, video mode `NTSC`. The serial identifies the Japanese PS2 release of Boku no Natsuyasumi 2. Use the executable hash to identify this exact build. [PS2 serial listing](https://playstationdev.wiki/ps3/PS2_Emulation/PS2_Games_Masterlist)
 - Boot ELF: `scps_150.26`, 1,751,788 bytes, ELF32 little-endian MIPS executable, entry `0x00100008`, flags `0x20924001`. SHA-256 `ecdac5741e092099e08834ea16b785cdfd70bc750855caa6c4dd28fc689cb6b1`.
 - `.text` begins at file offset `0x1000` and virtual address `0x00100000`. Length `0x15225c` (1,385,052 bytes). `.vutext` is `0x4850` bytes at file offset `0x153260`. Ten `.DVP.overlay.*` sections and their tables also remain in the file. The ELF has no `.symtab`.

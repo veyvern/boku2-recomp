@@ -4,7 +4,9 @@ Read [README.md](README.md) for the verified disc and executable identity, hardw
 
 ## Goal and current baseline
 
-Develop and verify a native Windows port of the PS2 build that boots `SCPS_150.26`. Preserve the PS2 reference behavior in rendering, cutscenes, audio, input, and saves. Establish correctness before making performance claims.
+Deliver a working native x64 Windows port of the game in `../my ps2 game.iso` (boot executable `SCPS_150.26`) that the owner can build and play on their Windows PC. The deliverable is a Windows executable with build and launch instructions. It may use the project's C++ recompilation runtime and read game assets from the local disc image or an extracted copy. It must launch directly on Windows without requiring a separate PS2 emulator.
+
+The port is complete when it builds and launches on the owner's Windows PC, reaches the menu, runs playable gameplay, plays cutscenes and audio, accepts controller input, and saves and reloads progress. Compare rendering, audio, and timing against the PS2 reference. Treat a successful compile, synthetic test, or first frame as a milestone toward that goal.
 
 - **Current milestone** — verify runtime delivery of the state-linked `MSCAL 0` and its code in VU1 slot 0 on the PS2 reference when runtime work is in scope. The synthetic VIF1 upload fixture passes four cases in the pinned C++ runtime. The EE function map and parser intake results are linked in the README.
 - **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
@@ -53,6 +55,6 @@ Label the evidence origin as **static artifact**, **source**, **build/test**, **
 - **Context Mode** for large logs or evidence files. Print the selected addresses, counters, or failure lines. Keep raw captures local.
 - **ProjectMem** when connected to this project. Follow the user's logging rules for issues, attempts, fixes, decisions, and gotchas. Use the exact project identity and avoid sensitive or bulky content.
 - **Principles and Ponytail** for small, complete changes. Reuse existing runtime behavior, trace callers, and verify a focused check before changing a subsystem.
-- **GitHub** — the project remote is the private [`veyvern/boku2-windows-port`](https://github.com/veyvern/boku2-windows-port) repo. Verify the `veyvern` account and remote before authorized pushes. Stage explicit paths and use this repo for project-owned port source, build files, tests, and progress notes. Keep commits small and include how each milestone was verified. Keep disc images, extracted files, firmware, saves, credentials, and generated evidence in local storage outside tracked files.
+- **GitHub** — the coordinator commits and pushes each useful, reviewed project change to the private [`veyvern/boku2-windows-port`](https://github.com/veyvern/boku2-windows-port) repo. Verify the `veyvern` account and remote before pushing. Stage explicit paths and use this repo for project-owned port source, build files, tests, and progress notes. Keep commits small and include how each milestone was verified. Keep disc images, extracted files, firmware, saves, credentials, and generated evidence in local storage outside tracked files.
 
 At a handoff, leave the next agent the baseline, what changed, what was verified, and the smallest pending check. A handoff records state and scope. Runtime and publishing actions follow the current user's authorization.
