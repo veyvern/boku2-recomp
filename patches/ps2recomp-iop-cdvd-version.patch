@@ -1,0 +1,156 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 5db9453..2eb5dd7 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -143,6 +143,8 @@ namespace ps2x::iop::detail
+         writeHardware32(aligned, current);
+         if (m_cdvd && phys == 0x1F402016u)
+             m_cdvd->writeSCommand(value);
++        else if (m_cdvd && phys == 0x1F402017u)
++            m_cdvd->writeSDataIn(value);
+     }
+ 
+     void IopMemory::write16Slow(uint32_t address, uint16_t value)
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index ad9bde9..41e8898 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -193,6 +193,7 @@ namespace ps2x::iop::detail
+         {
+             closeFiles();
+             subcommandResults.clear();
++            pendingSubcommandInput = SubcommandInput::Empty;
+             callback = {};
+             initialized = false;
+             mediaMode = 0u;
+@@ -755,6 +756,9 @@ namespace ps2x::iop::detail
+         IopHost &host;
+         IopMemory &memory;
+         IopKernel &kernel;
++        // shortcut: recognize only a single zero byte; buffer parameters when another SCMD needs them.
++        enum class SubcommandInput { Empty, SingleZero, Unsupported };
++        SubcommandInput pendingSubcommandInput = SubcommandInput::Empty;
+         std::deque<uint8_t> subcommandResults;
+         Callback callback;
+         std::optional<CompletionCallback> completionCallback;
+@@ -802,14 +806,31 @@ namespace ps2x::iop::detail
+ 
+     void IopCdvd::writeSCommand(uint8_t command)
+     {
+-        // shortcut: only Read RTC has a verified reply here; add other SCMDs as their protocol is confirmed.
++        auto &results = m_impl->subcommandResults;
++        const auto input = m_impl->pendingSubcommandInput;
++        m_impl->pendingSubcommandInput = Impl::SubcommandInput::Empty;
++        results.clear();
++
+         if (command == 0x08u)
+         {
+             const auto clock = Impl::packClock();
+-            m_impl->subcommandResults.assign(clock.begin(), clock.end());
++            results.assign(clock.begin(), clock.end());
++        }
++        else if (command == 0x03u && input == Impl::SubcommandInput::SingleZero)
++        {
++            // Little-endian version 0x00020603 from the PCSX2 reference BIOS's .mec.
++            results.assign({0x03u, 0x06u, 0x02u, 0x00u});
+         }
+     }
+ 
++    void IopCdvd::writeSDataIn(uint8_t value) noexcept
++    {
++        auto &input = m_impl->pendingSubcommandInput;
++        input = (input == Impl::SubcommandInput::Empty && value == 0u)
++                    ? Impl::SubcommandInput::SingleZero
++                    : Impl::SubcommandInput::Unsupported;
++    }
++
+     uint32_t IopCdvd::init(uint32_t mode)
+     {
+         return m_impl->init(mode);
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.h b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+index d89ecb0..a2d941a 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.h
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+@@ -44,6 +44,7 @@ namespace ps2x::iop::detail
+         [[nodiscard]] uint8_t readSReady() const noexcept;
+         [[nodiscard]] uint8_t readSDataOut() noexcept;
+         void writeSCommand(uint8_t command);
++        void writeSDataIn(uint8_t value) noexcept;
+ 
+         class Impl;
+         std::unique_ptr<Impl> m_impl;
+diff --git a/ps2xIOP/tests/iop_import_tests.cpp b/ps2xIOP/tests/iop_import_tests.cpp
+index 0b82644..7577213 100644
+--- a/ps2xIOP/tests/iop_import_tests.cpp
++++ b/ps2xIOP/tests/iop_import_tests.cpp
+@@ -250,6 +250,61 @@ namespace
+         return true;
+     }
+ 
++    bool testCdvdMechaconVersion()
++    {
++        NullHost host;
++        IopMemory memory;
++        IopKernel kernel(memory);
++        IopCdvd cdvd(host, memory, kernel);
++        cdvd.reset();
++
++        constexpr uint32_t sCommand = 0xBF402016u;
++        constexpr uint32_t sReady = 0xBF402017u;
++        constexpr uint32_t sDataOut = 0xBF402018u;
++        const auto outputEmpty = [&] { return memory.read8(sReady) == 0x40u && memory.read8(sDataOut) == 0u; };
++
++        memory.write8(sCommand, 0x08u); // Leave RTC output unread: the next reply must replace it.
++        memory.write8(sReady, 0u);
++        memory.write8(sCommand, 0x03u);
++        if (!expect(memory.read8(sCommand) == 0x03u, "SCMD must read back 0x03"))
++            return false;
++        for (const uint8_t byte : {0x03u, 0x06u, 0x02u, 0x00u})
++        {
++            if (!expect(memory.read8(sReady) == 0u && memory.read8(sDataOut) == byte,
++                        "SCMD 03:00 must return the exact four reference version bytes"))
++                return false;
++        }
++        if (!expect(outputEmpty(), "version FIFO must be empty after four reads"))
++            return false;
++
++        memory.write8(sCommand, 0x03u);
++        if (!expect(outputEmpty(), "SCMD 03 must consume its input"))
++            return false;
++        memory.write8(sReady, 1u);
++        memory.write8(sCommand, 0x03u);
++        if (!expect(outputEmpty(), "an unverified SCMD 03 subcommand must not return a version"))
++            return false;
++        for (int i = 0; i < 256; ++i)
++            memory.write8(sReady, 0u);
++        memory.write8(sCommand, 0x03u);
++        if (!expect(outputEmpty(), "excess SDATAIN writes must not become a valid one-byte input"))
++            return false;
++
++        memory.write8(sReady, 0u);
++        memory.write8(sCommand, 0x08u);
++        memory.write8(sCommand, 0x03u);
++        if (!expect(outputEmpty(), "a subsequent command must discard pending input and stale output"))
++            return false;
++
++        memory.write8(sCommand, 0x08u);
++        memory.write8(sReady, 0u);
++        cdvd.reset();
++        if (!expect(outputEmpty(), "reset must discard unread output"))
++            return false;
++        memory.write8(sCommand, 0x03u);
++        return expect(outputEmpty(), "reset must discard pending input");
++    }
++
+     bool testCdvdSpecialControl()
+     {
+         NullHost host;
+@@ -1017,7 +1072,7 @@ namespace
+ int main()
+ {
+     if (!testCdvdEmptySubcommandOutput() || !testLoadcoreRebootLibraryMode() ||
+-        !testCdvdSpecialControl() || !testCdvdReadClock() || !testCdvdSearchFile() ||
++        !testCdvdSpecialControl() || !testCdvdReadClock() || !testCdvdMechaconVersion() || !testCdvdSearchFile() ||
+         !testTimrmanPeriodicCallback() || !testTimrmanPeriodCountsFromTheMatch() || !testSio2MemoryCard() ||
+         !testThreadReadsIopPrid() || !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
+         !testSliceEndInsideCpuSuspendIntrResumesSameThread() || !testSpu2AutoDmaCompletesAtPlaybackRate() ||

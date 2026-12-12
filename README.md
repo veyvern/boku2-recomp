@@ -52,6 +52,6 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 [Related ports and protocol references](notes/related-ports.md) lists source comparisons for the current RPC work and later asset and graphics checks.
 
-1. Verify the [first CDVDMAN controller replies](notes/native-startup.md#ordered-disc-module-pilot), then verify the post-boot callback and `BOOTEND`. The BIOS-free pilot reaches `EESYNC`.
+1. Verify the `EESYNC` post-boot callback and `BOOTEND`. The [BIOS-free pilot](notes/native-startup.md#ordered-disc-module-pilot) reaches `EESYNC` after matching the first two CDVDMAN controller replies.
 2. On an instrumented PS2 reference, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
 3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.
