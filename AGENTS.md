@@ -8,9 +8,9 @@ Deliver a working native x64 Windows port of the game in `../my ps2 game.iso` (b
 
 The port is complete when it builds and launches on the owner's Windows PC, reaches the menu, runs playable gameplay, plays cutscenes and audio, accepts controller input, and saves and reloads progress. Compare rendering, audio, and timing against the PS2 reference. Treat a successful compile, synthetic test, or first frame as a milestone toward that goal.
 
-- **Current milestone** — verify runtime delivery of the state-linked `MSCAL 0` and its code in VU1 slot 0 on the PS2 reference when runtime work is in scope. The synthetic VIF1 upload fixture passes four cases in the pinned C++ runtime. The EE function map and parser intake results are linked in the README.
+- **Current milestone** — fix the [first native startup blocker](notes/native-startup.md), EE callback stack exhaustion, and verify that the title advances past syscall `0x83`. The PS2 reference reaches guest entry; runtime delivery of the state-linked `MSCAL 0` and its code in VU1 slot 0 are still open.
 - **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
-- **Evidence status** — the disc and ELF have been inspected statically. A full PS2Recomp integration test, Windows game build, game boot, frame comparison, and save round trip are pending.
+- **Evidence status** — the Windows x64 title built and reached guest entry. A rendered title menu, frame comparison, and save round trip are pending.
 
 
 ## Language and lower-end hardware
@@ -31,7 +31,7 @@ Use these role labels in assignments and handoffs. They describe work ownership.
 
 Identity 2 owns the title’s address map and open upload and launch questions. Identity 3 owns the pinned upstream coverage and synthetic runtime checks. Address-specific runtime experiments build on Identity 2's verified mapping. Identity 1 reconciles results and updates the checkpoint. Give overlapping files to one writer.
 
-Use the current coding model for routine work. Escalate difficult cross-subsystem problems or repeated inconclusive probes to a GPT-6.3 Astra subagent (`openai/gpt-6.3-astra`). Give it one decision, the last verified result, and the smallest failing case so it can start without repeating earlier work. Use the actual model name in a handoff when it matters. Keep related checks together, report deltas, and save the checkpoint before quota runs out.
+Use the current coding model for routine work. Escalate difficult cross-subsystem problems or repeated inconclusive probes to a GPT-6.2 Astra High subagent (`openai/gpt-6.2-astra#high`). Give it one decision, the last verified result, and the smallest failing case so it can start without repeating earlier work. Use the actual model name in a handoff when it matters. Keep related checks together, report deltas, and save the checkpoint before quota runs out.
 
 ## Milestone and handoff format
 

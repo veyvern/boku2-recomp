@@ -2,7 +2,7 @@
 
 ## Status
 
-Static feasibility analysis and the first build-specific function map are complete. [Identity 2’s function map](notes/function-map.md) and [Identity 3’s pinned PS2Recomp review](notes/ps2recomp-support.md) cover the executable and the first vector-code upload. The C++ baseline is selected. The [vector launch trace](notes/vector-launch.md) links the upload initializer to an `MSCAL 0` builder through a shared flag. The [synthetic upload regression](notes/vif1-upload-test.md) passed four cases against pinned PS2Recomp source. Runtime dispatch, a Windows game build, frame comparison, and save/load remain unverified. Build and verification work is tracked in the [private Windows port repository](https://github.com/veyvern/boku2-windows-port). Commit project-owned port source, build files, tests, and milestone notes here as they are produced. Keep the original disc image, extracted game files, firmware, and private local artifacts outside version control.
+Static feasibility analysis and the first build-specific function map are complete. [Identity 2’s function map](notes/function-map.md) and [Identity 3’s pinned PS2Recomp review](notes/ps2recomp-support.md) cover the executable and the first vector-code upload. The C++ baseline is selected. The [vector launch trace](notes/vector-launch.md) links the upload initializer to an `MSCAL 0` builder through a shared flag. The [synthetic upload regression](notes/vif1-upload-test.md) passed four cases against pinned PS2Recomp source. Build and verification work is tracked in the [private Windows port repository](https://github.com/veyvern/boku2-windows-port). Commit project-owned port source, build files, tests, and milestone notes here as they are produced. Keep the original disc image, extracted game files, firmware, and private local artifacts outside version control.
 
 ## Verified function-map checkpoint
 
@@ -10,7 +10,9 @@ Static feasibility analysis and the first build-specific function map are comple
 - The pinned PS2Recomp CSV loader and its original section/address helpers were compiled into an isolated x64 test harness. With the ELF’s EE `.text` bounds supplied, the actual CSV loaded 28,621 unique starts and skipped 71 outside that section. The entry `0x00100008–0x001000B4` survived. This verifies CSV intake under those bounds. A full PS2Recomp integration test is still pending.
 - The packet at `0x00252260` is a RET DMA tag with QWC 986 and eight `MPG` uploads totaling 1,965 VU instructions. The first command starts in the upper tag half, so tag transfer matters. The pinned runtime has a source path for that layout. The upload packet contains no `MSCAL` or `MSCALF`. The mapped caller, lane table, and DMA register setup statically resolve to VIF1 with tag transfer enabled. Confirm that state on a reference run and locate the separate launch.
 
-The [Windows GS smoke test](notes/windows-gs-smoke.md) verified 2,048 pixels of an original synthetic frame through the pinned C++ CPU backend. The x64 build also displayed the frame in a Win32 window and matched five client pixel samples. Title startup remains unverified.
+The [Windows GS smoke test](notes/windows-gs-smoke.md) verified 2,048 pixels of an original synthetic frame through the pinned C++ CPU backend. The x64 build also displayed the frame in a Win32 window and matched five client pixel samples.
+
+The [first native Windows startup](notes/native-startup.md) built the translated title and reached the guest entry. Three runs stopped before the menu at EE callback stack allocation. The [PS2 reference](notes/vector-launch.md#reference-check) also reached the guest entry; the VU1 launch trace is still pending.
 
 ## Local input and exact build
 
@@ -48,6 +50,6 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 ## Next milestones
 
-1. Close the remaining vector-unit questions. When reference runtime work is in scope, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
-2. Assess an x64 bring-up with the upstream runtime. If authorized to run the local title, get to the first rendered menu and capture the first reproducible unsupported operation, including guest PC, address or service ID, and expected behavior from a reference run.
+1. Fix and regression-test the [native callback stack allocation failure](notes/native-startup.md), then rerun the Windows title to the first rendered menu or next reproducible blocker.
+2. On an instrumented PS2 reference, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
 3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.
