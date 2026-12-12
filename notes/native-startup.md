@@ -38,3 +38,9 @@ A full BIOS-backed PCSX2 2.8.2 reference run confirmed both EE breakpoints:
 | `0x002199F8`, before the `SET_SREG` store | `$v0 = 0x0036BB00`, `$v1 = 1`. The EE packet at `$a0 = 0x00081F30` contained command `0x80000001`, index `0`, value `1`. After stepping, the guest word contained `1`. |
 
 Local evidence: screenshots and `debug-full-boot.emulog.txt` in `%LOCALAPPDATA%\Temp\opencode\pcsx2-reference-f630592b`. The reference trace did not capture which IOP code publishes the receive address or handles the two startup options. The native acceptance check is that the runtime advertises a usable IOP buffer and the title's own EE receive handler writes the flag through the reply path.
+
+## Native SIF startup fix
+
+Apply [`ps2recomp-sif-startup.patch`](../patches/ps2recomp-sif-startup.patch) after the callback stack patch on the pinned PS2Recomp source. The runtime advertises an allocated IOP command buffer and delivers the startup `SET_SREG(0, 1)` reply through the existing EE SIF0 interrupt handler. The regression fails on the original runtime; the patched SIF DMA suite passes **11/11**.
+
+The incrementally linked Windows runner executed the game's store at `0x002199F8`, wrote `1` to `0x0036BB00`, and left the polling loop at `0x002138C0`. The main thread then waits on semaphore `9` for a synchronous RPC bind (`0x80000009`), with resume PC `0x00213EB0`. The sampled PC `0x00233068` is from another thread. No menu was verified. Local evidence is under `sif-startup-fix` in the native scratch directory: `tests-red.log`, `tests-green.log`, `native.stdout.log`, `trace.stderr.log`, and `wait-trace.stderr.log`.
