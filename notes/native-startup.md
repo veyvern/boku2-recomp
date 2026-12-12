@@ -28,6 +28,8 @@ Static analysis of the pinned ELF found that the initializer sends system comman
 
 An instrumented native run found an earlier failure: SIF register `4` returned ready (`0x00020000`), but register `2` (`SIF_REG_SUBADDR`) had no entry and returned zero at guest return PC `0x00219C6C`. IOP readback confirmed that both `0x80000002` packets landed at address zero: a 20-byte option-0 packet advertising EE receive buffer `0x0036B900`, followed by a 16-byte option-1 packet. Pinned `ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp:89–104` initializes the ready flag without publishing the IOP receive address. Local evidence: `sif-startup-probe/run.stderr.log` and `run.stdout.log` under the same scratch root.
 
-Next, identify the IOP command consumer and how it publishes its buffer. Publishing a nonzero address alone does not establish command handling. On the PS2 reference, inspect the register `2` result at `0x00219C6C` before tracing the reply.
+The pinned runtime's EE-to-IOP DMA path copies the packet and notifies `IopSubsystem`, but the IOP RPC service notification is a no-op (`ps2xIOP/src/emulator/services/iop_rpc.cpp:340`). The inspected IOP `InitCmd` and `InitRpc` paths are stubs, and the implemented command sender goes in the reverse direction, IOP to EE. No reusable consumer was found on the inspected path. Publishing a nonzero address alone would not establish command handling.
+
+On the PS2 reference, inspect the register `2` result at `0x00219C6C` before tracing the reply. Determine which IOP code publishes that address and which handler receives the two startup options.
 
 On the PS2 reference, break at `0x002199F8` after the send and capture the incoming command, index, `$v0` (destination), and `$v1` (value). The expected hit writes a nonzero value to `0x0036BB00` for index 0. If startup returns to `0x0022A588` without that hit, use a write watchpoint on the word to identify the actual writer.
