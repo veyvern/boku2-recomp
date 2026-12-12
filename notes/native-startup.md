@@ -132,8 +132,24 @@ A scratch build retained and dispatched the callback at successful boot completi
 
 The change is scratch-only because it depends on the ordered loader pilot. Evidence and replayable diff: `reboot-pilot/postboot/{title-queue.stderr.log,standalone-ordered.log,postboot.scratch.patch}`. The next check is to identify which boot stages own `SIFINIT` (`0x10000`) and `CMDINIT` (`0x20000`) before making the handoff a production path.
 
+The PCSX2 IOP write watch captured the three writes to `0xBD000030` in order:
+
+| Flag | Observed writer |
+| --- | --- |
+| `SIFINIT` (`0x10000`) | Disc `SIFCMD` calls disc `SIFMAN:sceSifInit`; the IOP store is at `0x0001A06C`. |
+| `BOOTEND` (`0x40000`) | Disc `EESYNC` calls `sifman:24`; the IOP store is at `0x0001ACB8`. The EE sees `0x00050000` at its successful poll. |
+| `CMDINIT` (`0x20000`) | ROM `REBOOT` worker calls disc `SIFCMD:sceSifInitCmd` through `0x0001EE98 → 0x0001EFDC → 0x0001B8F8`, reaching the same SIFMAN store. The EE then leaves its CMDINIT poll. |
+
+Disc `SIFCMD` already advertised its mailbox (`SUBADDR = 0x0001D1E0` in this run) by `BOOTEND`. The BIOS-free native pilot skips ROM `REBOOT`. Reference evidence: `smflag-pass/trace.md` under the PCSX2 scratch root.
+
+The native follow-up located the first divergence at import dispatch. Disc SIFCMD takes the correct initialization branch, but `sifman:5` at native IOP `0x00024E78` reaches the high-level import handler instead of the resolved disc export at `0x00021D48`. The handler sets only an internal initialized flag; the guest SIFINIT store at `0x00021E3C` never runs. The `sifman:27` call at `0x00024FB0` also reaches a high-level handler that drops the mailbox publication. Changing dispatch alone would leave the guest MMIO registers and EE-facing command bridge with separate state. The original ROM worker's eventual call is the disc `sifcmd:4` export, which calls `sifman:24` with `0x20000`. Native evidence: `reboot-pilot/sifinit-id3/native-watch.stderr.log`.
+
+The next pilot will share MSFLAG, SMFLAG, and SUBADDR between the EE stubs and IOP device registers. After reboot, route `sifman:29` and `sifman:5` to the disc together so the original module checks and arms its receiver. Keep mailbox publication in the existing bridge and validate the guest address before making it visible. After successful boot and the original `EESYNC` callback, schedule the disc `sifcmd:4` entry once to replace the absent ROM worker call. Pass only when the title observes `0x10000 → 0x50000 → 0x70000` and its first option-0 init packet reaches the published mailbox. This is a design checkpoint; neither native flag parity nor packet delivery has been observed yet.
+
 ### Reference calls after BOOTEND
 
 A PCSX2 replay of the reference checkpoint naturally reached the wait-loop fall-through at `0x0022FAC8`. The title cleared EE word `0x00288FD8`, rebuilt SIFCMD/RPC, and sent command `0x80000002` with option `0` (20 bytes) and option `1` (16 bytes). It then attempted the Heap bind twice (SID `0x80000003`, command `0x80000009`, 64-byte packet).
 
-The next two completed calls were disc `CDVDFSV` Init (SID `0x80000592`, function `0`, 4-byte request and 16-byte reply) and GetDiskType (SID `0x80000593`, function `3`, no request data and a 4-byte reply). Both ran before any observed EE LOADFILE call. Reply payloads and the first module path were not captured. Local evidence: `post-bootend-pass/trace.md` under the PCSX2 scratch root.
+The next two completed calls were disc `CDVDFSV` Init (SID `0x80000592`, function `0`, 4-byte request and 16-byte reply) and GetDiskType (SID `0x80000593`, function `3`, no request data and a 4-byte reply). Both ran before any observed EE LOADFILE call. A second replay captured the replies at EE `0x0028B8C0`: Init returned four little-endian words `{1, 0x219, 0x219, 0}`, unlike the cold-boot reply `{1, 0, 0, 0}`. GetDiskType returned `0x14` in both phases. Both post-reboot binds had nonzero disc server descriptors and null callback buffers. The replay stopped at the second reply; the first module path was not captured.
+
+Local evidence: `post-bootend-pass/trace.md` and `post-bootend-pass/disc-rpc-replay/` under the PCSX2 scratch root.
