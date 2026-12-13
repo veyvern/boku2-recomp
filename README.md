@@ -52,6 +52,6 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 [Related ports and protocol references](notes/related-ports.md) lists source comparisons for the current RPC work and later asset and graphics checks.
 
-1. Advance through the [first FILEIO bind and open](notes/native-startup.md#verified-disc-rpc-patch). The native CDVDFSV Init and GetDiskType replies now match the PS2 reference.
+1. Verify that the original CDVDMAN consumes the [first DVD sector](notes/native-startup.md#first-dvd-read-on-the-ps2-reference), then complete FILEIO open/read and LOADFILE startup. The instrumented Windows build now [releases the completed RPC packet and sets DVD mode](notes/native-startup.md#verified-rpc-packet-release-and-media-mode-patches) before issuing the first read command.
 2. On an instrumented PS2 reference, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
 3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.

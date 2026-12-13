@@ -1,0 +1,79 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 0e6ef01..d56a802 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -352,9 +352,10 @@ namespace ps2x::iop::detail
+                 return ImportDisposition::Handled;
+ 
+             const bool isCdvdman = iequals(call.library, "cdvdman");
+-            if (isCdvdman && call.ordinal == 50u && a0 == static_cast<uint32_t>(-9))
++            if (isCdvdman && (call.ordinal == 75u || (call.ordinal == 50u && a0 == static_cast<uint32_t>(-9))))
+             {
+                 // sceCdSC(-9) reports the provider's IRX version, distinct from its export table version.
++                // sceCdMmode updates the provider's media mode, which its own reads check.
+                 if (const uint32_t target = imports.resolve(call.library, call.ordinal, call.version))
+                 {
+                     cpu.pc = target;
+diff --git a/ps2xIOP/tests/iop_import_version_tests.cpp b/ps2xIOP/tests/iop_import_version_tests.cpp
+index 29e4003..b8c5d09 100644
+--- a/ps2xIOP/tests/iop_import_version_tests.cpp
++++ b/ps2xIOP/tests/iop_import_version_tests.cpp
+@@ -179,6 +179,50 @@ namespace
+         const auto result = iop.loadModuleBuffer(0x1000u);
+         require(result.moduleId > 0 && result.startResult == 0x13, "R3000A called wrong export version");
+     }
++
++    void cdvdMmodeUsesLinkedProvider()
++    {
++        Host host;
++        IopSubsystem iop(host);
++        constexpr uint32_t base = 0x10000u;
++        constexpr uint32_t modeAddress = base + 0x300u;
++        Irx cdvdman(base);
++        cdvdman.words(0u, {0x27BDFFF0u, 0xAFBF000Cu,
++                            0x3C040001u, 0x34840100u, // a0 = export table at 0x10100
++                            0x0C000000u | ((base + 0x274u) >> 2u), 0u,
++                            0x8FBF000Cu, 0x27BD0010u, 0x03E00008u, 0u});
++        cdvdman.words(0x60u, {0x3C080001u, 0xAD040300u, // store mode at 0x10300
++                              0x03E00008u, 0x24020001u});
++        cdvdman.words(0x100u, {0x41C00000u, 0u, 0x0101u, 0x64766463u, 0x006E616Du}); // cdvdman
++        for (uint32_t ordinal = 0; ordinal <= 75u; ++ordinal)
++            cdvdman.words(0x114u + 4u * ordinal, {base + 0x60u});
++        cdvdman.words(0x260u, {0x41E00000u, 0u, 0x0101u, 0x64616F6Cu, 0x65726F63u,
++                               0x03E00008u, 0x24000006u, 0u, 0u}); // RegisterLibraryEntries
++        cdvdman.install(host);
++        const auto providerResult = iop.loadModuleBuffer(0x1000u);
++        require(providerResult.moduleId > 0 && providerResult.startResult == 0, "CDVDMAN export registration failed");
++
++        auto callMmode = [&](uint32_t clientBase, uint16_t version, uint32_t mode)
++        {
++            Irx client(clientBase);
++            client.words(0u, {0x27BDFFF0u, 0xAFBF000Cu,
++                              0x0C000000u | ((clientBase + 0x54u) >> 2u), 0x24040000u | mode,
++                              0x8FBF000Cu, 0x27BD0010u, 0x03E00008u, 0u});
++            client.words(0x40u, {0x41E00000u, 0u, version, 0x64766463u, 0x006E616Du,
++                                 0x03E00008u, 0x2400004Bu, 0u, 0u});
++            client.install(host);
++            const auto result = iop.loadModuleBuffer(0x1000u);
++            require(result.moduleId > 0 && result.startResult == 1, "sceCdMmode did not return 1");
++        };
++
++        uint32_t mode = 0u;
++        callMmode(0x11000u, 0x0201u, 1u);
++        require(iop.readMemory(modeAddress, &mode, sizeof(mode)) && mode == 0u,
++                "sceCdMmode fallback wrote the incompatible provider's state");
++        callMmode(0x12000u, 0x0101u, 2u);
++        require(iop.readMemory(modeAddress, &mode, sizeof(mode)) && mode == 2u,
++                "sceCdMmode did not update the linked provider's state");
++    }
+ }
+ 
+ int main()
+@@ -191,6 +235,7 @@ int main()
+         {"Ordinal lookup stays in the selected table", missingOrdinal},
+         {"LOADCORE query returns function array and honors major", queryFunctionArray},
+         {"Physical IRX consumer links correct version end to end", physicalImportsEndToEnd},
++        {"sceCdMmode updates the linked CDVDMAN provider", cdvdMmodeUsesLinkedProvider},
+     };
+     return run(tests);
+ }
