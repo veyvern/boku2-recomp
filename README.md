@@ -52,6 +52,6 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 [Related ports and protocol references](notes/related-ports.md) lists source comparisons for the current RPC work and later asset and graphics checks.
 
-1. Complete FILEIO read/close and LOADFILE startup. The [native Windows replay opens `IOPCONF.CNF` and completes both seeks](notes/native-startup.md#verified-fileio-mailbox-wait); the first read transfers its disc sector but the EE is still waiting for the FILEIO result.
+1. Complete LOADFILE startup. The [native Windows replay finishes `IOPCONF.CNF` access and the `SIO2MAN.IRX` file check](notes/native-startup.md#verified-fileio-read-completion), then stalls on the first LOADFILE bind.
 2. On an instrumented PS2 reference, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
 3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.

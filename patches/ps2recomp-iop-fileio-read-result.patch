@@ -1,0 +1,85 @@
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -246,8 +246,8 @@
+             {
+                 EeSifReply reply{};
+                 uint32_t destination = 0u;
+-                // shortcut: only the original FILEIO worker's 16-byte command and 32-byte result are verified.
+-                if (packetSize != kHeaderSize || extraSize != reply.payload.size() || extraSource == 0u ||
++                // shortcut: accept the observed FILEIO status and read result sizes; trace other variants before extending.
++                if (packetSize != kHeaderSize || (extraSize != 32u && extraSize != reply.payload.size()) || extraSource == 0u ||
+                     !m_host.normalizeGuestAddress(extraDestination, destination) || destination == 0u ||
+                     (static_cast<uint64_t>(destination) + extraSize > m_eeSifReceiveAddress &&
+                      destination < static_cast<uint64_t>(m_eeSifReceiveAddress) + sizeof(SifPacket)) ||
+@@ -643,7 +643,7 @@
+         const auto &reply = m_eeSifReplies.front();
+         const uint32_t bytes = ((reply.packet[0] & 0xffu) + 15u) & ~15u;
+         const bool copied = (reply.packet[2] != kFileioCompletion ||
+-                             m_host.writeGuest(reply.packet[1], reply.payload.data(), reply.payload.size())) &&
++                             m_host.writeGuest(reply.packet[1], reply.payload.data(), reply.packet[0] >> 8u)) &&
+                             m_host.writeGuest(m_eeSifReceiveAddress, reply.packet.data(), bytes);
+         m_eeSifReplies.pop_front();
+         if (copied)
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -94,7 +94,7 @@
+         struct EeSifReply
+         {
+             SifPacket packet;
+-            std::array<uint8_t, 32> payload{};
++            std::array<uint8_t, 164> payload{};
+         };
+         [[nodiscard]] bool eeSifMailboxFree() const;
+         void sendSifReply(const SifPacket &packet);
+diff --git a/ps2xIOP/tests/iop_emulator_tests.cpp b/ps2xIOP/tests/iop_emulator_tests.cpp
+--- a/ps2xIOP/tests/iop_emulator_tests.cpp
++++ b/ps2xIOP/tests/iop_emulator_tests.cpp
+@@ -109,7 +109,7 @@
+         unsigned hostCommands = 0u;
+     };
+ 
+-    bool fileioTransport()
++    bool fileioTransport(uint32_t resultSize = 32u)
+     {
+         using namespace ps2x::iop::detail;
+         constexpr uint32_t mailbox = FileioTestHost::mailbox, input = 0x1000u, descriptor = 0x1100u;
+@@ -172,8 +172,12 @@
+         cpu.gpr[5] = 0x1410u;
+         cpu.gpr[6] = 16u;
+         cpu.gpr[7] = 0x1420u;
+-        memory.write32(cpu.gpr[29] + 20u, 32u);
++        memory.write32(cpu.gpr[29] + 20u, resultSize);
+         memory.write32(cpu.gpr[7], 0xFFFFFFEDu);
++        memory.write32(cpu.gpr[7] + resultSize - 4u, 0x12345678u);
++        constexpr uint32_t sentinel = 0xABCDEF01u;
++        if (!host.writeGuest(payload + resultSize, &sentinel, sizeof(sentinel)))
++            return false;
+         memory.write32(cpu.gpr[29] + 16u, mailbox + 16u);
+         if (!rpc.dispatchSifCmdImport(12u, cpu) || cpu.gpr[2] != 0u || host.hostCommands != 0u)
+             return false;
+@@ -184,11 +188,13 @@
+         if (eeWord(payload) != 0u || eeWord(mailbox + 8u) != 0x80000008u || host.sifCompletions.size() != 1u)
+             return false;
+         memory.write32(cpu.gpr[7], 0u); // Worker can free/reuse its DMA source.
++        memory.write32(cpu.gpr[7] + resultSize - 4u, 0u);
+         host.zeroGuest(mailbox, 4u);
+         rpc.serviceEeSifReplies();
+         rpc.serviceEeSifReplies();
+         if (host.sifCompletions != std::vector<std::array<uint32_t, 2>>{{0x80000008u, 1u}, {command, 0xFFFFFFEDu}} ||
+-            eeWord(mailbox) != 0x2010u || eeWord(ack) != 1u)
++            eeWord(mailbox) != ((resultSize << 8u) | 16u) || eeWord(ack) != 1u ||
++            eeWord(payload + resultSize - 4u) != 0x12345678u || eeWord(payload + resultSize) != sentinel)
+             return false;
+ 
+         if (!rpc.dispatchSifCmdImport(12u, cpu) || cpu.gpr[2] == 0u)
+@@ -1389,6 +1395,8 @@
+     if (!testCdvdDma3())
+         return 1;
+     if (!expect(fileioTransport(), "FILEIO must bind the registered server and deliver its worker result after RPC_END"))
++        return 1;
++    if (!expect(fileioTransport(164u), "FILEIO read must deliver the exact 164-byte worker result after RPC_END"))
+         return 1;
+     TestHost host(0x20000u);
+     IopSubsystem iop(host);
