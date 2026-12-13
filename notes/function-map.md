@@ -44,3 +44,21 @@ The GS CSR address construction at `0x00106834` was checked directly in the ELF.
 3. The target tag at file offset `0x00153260` is RET with 986 payload quadwords. Its upper half slots contain NOP followed by the first MPG command. The tag and its payload encode eight contiguous MPG uploads at instruction offsets `0x0000` through `0x0700`. Seven commands encode 256 instructions each and the last encodes 173, totaling 1,965 microinstructions. The packet demonstrates upload. Launch and rendering still require separate tests. [PS2 VIF command format](https://israpps.github.io/ps2tek/#vifcommands)
 
 Ghidra reported unmapped DVP overlay blocks and decompiler warnings on uninitialized memory. The trace above is anchored in the loaded EE code and first mapped `.vutext` packet. Exact runtime lane state, indirect calls, overlay dispatch, and visual output remain unverified.
+
+## Additional translation entries
+
+Merge the rows in [ee-entry-seeds.csv](../ee-entry-seeds.csv) into the Ghidra CSV selected
+by `[general].ghidra_output`, keeping one header and one row per start address. Use the
+SCPS-15026 ELF hash and pinned PS2Recomp version above, then regenerate and relink the runner.
+
+The original map ended its preceding range at `0x001A69D0` without a seed there. In a
+Windows x64 replay, a guest `JALR` at `0x0012D8A8` reached this missing entry and left
+the main thread dormant. The seed covers a 12-byte thunk. It sets `a0` to `0x003555F0`
+in the jump delay slot and tail-jumps to the existing entry `0x0012DCA0`, preserving
+the caller return address. The pinned translator generated this thunk with zero reported
+errors or correctness-critical fallback failures.
+
+A scratch relink with the generated entry and the existing disc-service candidates
+advanced to the Sony Computer Entertainment splash. The captured window showed
+visible graphics corruption below the splash text. The title menu remains unverified.
+Local replay label `coordinator-rx-thunk-replay-20261213`.
