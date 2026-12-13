@@ -1,0 +1,84 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 41be70f..e42b252 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -60,6 +60,8 @@ namespace ps2x::iop::detail
+             return m_ram[phys];
+         if (phys >= ScratchBase && phys < ScratchBase + ScratchSize)
+             return m_scratch[phys - ScratchBase];
++        if (m_cdvd && phys == 0x1F402005u)
++            return m_cdvd->readNReady();
+         if (m_cdvd && phys == 0x1F402017u)
+             return m_cdvd->readSReady();
+         if (m_cdvd && phys == 0x1F402018u)
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index 918a4db..e7b3f76 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -788,6 +788,13 @@ namespace ps2x::iop::detail
+         m_impl->memory.m_cdvd = nullptr;
+     }
+ 
++    uint8_t IopCdvd::readNReady() const noexcept
++    {
++        // shortcut: N-READY stays at its reset idle value until normal MMIO commands are modeled.
++        // Reset readiness is independent of media mounting and guest sceCdInit.
++        return 0x4Cu;
++    }
++
+     uint8_t IopCdvd::readSReady() const noexcept
+     {
+         // Bit 6 is set when there are no unread SCMD result bytes.
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.h b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+index d308a62..34cb8e3 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.h
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+@@ -41,6 +41,7 @@ namespace ps2x::iop::detail
+     private:
+         friend class IopMemory;
+ 
++        [[nodiscard]] uint8_t readNReady() const noexcept;
+         [[nodiscard]] uint8_t readSReady() const noexcept;
+         [[nodiscard]] uint8_t readSDataOut() noexcept;
+         void writeSCommand(uint8_t command);
+diff --git a/ps2xIOP/tests/iop_import_tests.cpp b/ps2xIOP/tests/iop_import_tests.cpp
+index 1695311..47e9897 100644
+--- a/ps2xIOP/tests/iop_import_tests.cpp
++++ b/ps2xIOP/tests/iop_import_tests.cpp
+@@ -169,6 +169,27 @@ namespace
+                expect(static_cast<int32_t>(cpu.gpr[2]) == expected, "PollEventFlag returned an unexpected result");
+     }
+ 
++    bool testCdvdIdleNormalCommandReady()
++    {
++        NullHost host;
++        IopMemory memory;
++        IopKernel kernel(memory);
++        IopCdvd cdvd(host, memory, kernel);
++        memory.reset();
++        cdvd.reset();
++
++        constexpr uint32_t nReady = 0xBF402005u;
++        const uint8_t ready = memory.read8(nReady);
++        if (!expect(ready == 0x4Cu, "reset CDVD N-READY must read 0x4C without guest init or mounted media") ||
++            !expect((ready & 0xC0u) == 0x40u, "FILEIO must see the idle normal-command state") ||
++            !expect(memory.read8(0x1F402005u) == ready, "physical and uncached N-READY reads must agree") ||
++            !expect(memory.read8(0xBF402017u) == 0x40u, "SREADY must retain its separate empty FIFO state"))
++            return false;
++
++        memory.write8(nReady, 0x80u); // Writes at this address are N-PARAM, not a ready latch.
++        return expect(memory.read8(nReady) == ready, "N-PARAM writes must not overwrite the idle N-READY byte");
++    }
++
+     bool testCdvdEmptySubcommandOutput()
+     {
+         NullHost host;
+@@ -1071,7 +1092,7 @@ namespace
+ 
+ int main()
+ {
+-    if (!testCdvdEmptySubcommandOutput() || !testLoadcoreRebootLibraryMode() ||
++    if (!testCdvdIdleNormalCommandReady() || !testCdvdEmptySubcommandOutput() || !testLoadcoreRebootLibraryMode() ||
+         !testCdvdSpecialControl() || !testCdvdReadClock() || !testCdvdMechaconVersion() || !testCdvdSearchFile() ||
+         !testTimrmanPeriodicCallback() || !testTimrmanPeriodCountsFromTheMatch() || !testSio2MemoryCard() ||
+         !testThreadReadsIopPrid() || !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
