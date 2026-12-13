@@ -1,0 +1,61 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index f42ccda..288cce4 100644
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -4250,8 +4250,6 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+     const GSPmodeState pmode = decodePmode(request.pmode);
+     const GSSmode2State smode2 = decodeSMode2(request.smode2);
+-    // In interlaced field mode (SMODE2 INT=1, FFMD=0) each field reads alternate lines of the same
+-    // full-height buffer and a TV shows both, so the host presents the whole buffer instead of
+-    // line-doubling one field, which halved the vertical resolution.
+-    (void)smode2;
++    // In interlaced frame mode each output field reads half the display height.
++    const bool expandFrame = smode2.interlaced && smode2.frameMode;
+     const GSFrameReg displayFrame1 = decodeDisplayFrame(request.dispfb1);
+     const GSFrameReg displayFrame2 = decodeDisplayFrame(request.dispfb2);
+@@ -4276,4 +4274,5 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+                           bool &usedPreferred) -> bool
+     {
++        const uint32_t sourceHeight = expandFrame ? (height + 1u) / 2u : height;
+         selected = displayFrame;
+         pixels.clear();
+@@ -4281,13 +4280,13 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+         if (allowPreferred && request.hasPreferredSource && request.preferredDestFbp == displayFrame.fbp &&
+             (request.preferredSource.fbw != 0u || request.preferredSource.fbp != displayFrame.fbp) &&
+-            CopyFrameToHostRgba(request.preferredSource, width, height, pixels, preserveAlpha, true, false, 0u, 0u))
++            CopyFrameToHostRgba(request.preferredSource, width, sourceHeight, pixels, preserveAlpha, true, false, 0u, 0u))
+         {
+             selected = request.preferredSource;
+             usedPreferred = true;
+         }
+-        if (pixels.empty() && !CopyFrameToHostRgba(displayFrame, width, height, pixels, preserveAlpha, true, true, origin.x, origin.y))
++        if (pixels.empty() && !CopyFrameToHostRgba(displayFrame, width, sourceHeight, pixels, preserveAlpha, true, true, origin.x, origin.y))
+             return false;
+
+-        if (!usedPreferred && displayFrame.fbp == 0u && countNonBlackPixels(pixels, width, height) == 0u)
++        if (!usedPreferred && displayFrame.fbp == 0u && countNonBlackPixels(pixels, width, sourceHeight) == 0u)
+         {
+             for (const GSFrameReg &candidate : request.contextFrames)
+@@ -4296,7 +4295,7 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+                     continue;
+                 std::vector<uint8_t> candidatePixels;
+-                if (!CopyFrameToHostRgba(candidate, width, height, candidatePixels, preserveAlpha, true, true, 0u, 0u))
++                if (!CopyFrameToHostRgba(candidate, width, sourceHeight, candidatePixels, preserveAlpha, true, true, 0u, 0u))
+                     continue;
+-                if (countNonBlackPixels(candidatePixels, width, height) == 0u)
++                if (countNonBlackPixels(candidatePixels, width, sourceHeight) == 0u)
+                     continue;
+                 selected = candidate;
+@@ -4305,4 +4304,12 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+             }
+         }
++        if (expandFrame)
++        {
++            const size_t stride = kHostFrameWidth * 4u;
++            for (uint32_t y = height - 1u; y > 0; --y)
++            {
++                std::memcpy(pixels.data() + y * stride, pixels.data() + (y / 2u) * stride, width * 4u);
++            }
++        }
+         return true;
+     };

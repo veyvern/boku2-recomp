@@ -336,3 +336,18 @@ hashes, including the missing 24,576-byte group. The lower half of the
 native frame duplicated the lake background. Field composition and
 controller progression remain open.
 Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-vif-production-20261213`.
+
+### Verified CPU GS interlaced title scanout
+
+Apply [the GS scanout patch](../patches/ps2recomp-gs-interlaced-frame-scanout.patch)
+to the pinned source. Interlaced frame mode reads half the output height
+from GS memory and expands those rows to the configured presentation size.
+Progressive and interlaced field modes retain their full source height.
+
+The native CPU GS replay presented all four sampled title fields at 640×448
+with the logo and Start prompt and without the adjacent-buffer rows. The
+Release GS test project passed both tests. The scanout test failed on the
+pinned baseline at the first expected repeated row. The native replay used
+one synchronous GS worker and isolated memory cards. Exact visual parity
+and controller progression remain open.
+Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-scanout-mode-20261213`.
