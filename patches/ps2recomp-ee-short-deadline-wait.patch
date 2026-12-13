@@ -1,0 +1,37 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 7ee4602..3e78ae6 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -10,4 +10,5 @@
+ #include <limits>
+ #include <stdexcept>
++#include <thread>
+
+ namespace
+@@ -1834,7 +1835,23 @@ void EeScheduler::processDueDeadlines()
+             if (now < pacingDeadline)
+             {
+-                m_eventCv.wait_until(lock, pacingDeadline, [this]()
+-                                     { return !m_events.empty() ||
+-                                              m_stopRequested.load(std::memory_order_acquire); });
++                const auto ready = [this]()
++                {
++                    return !m_events.empty() || m_stopRequested.load(std::memory_order_acquire);
++                };
++                // Short recurring alarm deadlines can be smaller than the OS wait quantum.
++                // Keep the event mutex available and check notifications between yields.
++                if (pacingDeadline - now <= std::chrono::milliseconds(2))
++                {
++                    while (!ready() && std::chrono::steady_clock::now() < pacingDeadline)
++                    {
++                        lock.unlock();
++                        std::this_thread::yield();
++                        lock.lock();
++                    }
++                }
++                else
++                {
++                    m_eventCv.wait_until(lock, pacingDeadline, ready);
++                }
+                 if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
+                 {

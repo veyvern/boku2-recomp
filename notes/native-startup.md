@@ -351,3 +351,21 @@ pinned baseline at the first expected repeated row. The native replay used
 one synchronous GS worker and isolated memory cards. Exact visual parity
 and controller progression remain open.
 Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-scanout-mode-20261213`.
+
+### Verified short EE deadline waits
+
+Apply [the short-deadline wait patch](../patches/ps2recomp-ee-short-deadline-wait.patch)
+after the alarm-preemption patch. The scheduler yields with the event mutex
+released when a runnable EE thread reaches a host pacing deadline within
+two milliseconds. It checks for incoming events and stop requests between
+yields and retains the scheduled guest cycle and event order.
+
+The isolated Windows title replay used the same 640×448 CPU GS renderer and
+default async settings as the earlier benchmark. Across fields 775–1050,
+the median guest rate rose from 7.6 to 11.2 VBlanks/s on the Ryzen 7 7435HS
+reference host, with a byte-identical title capture. Candidate samples in
+that window ranged from 8.6 to 13.2 VBlanks/s. All 51 EE scheduler and five
+IOP tests passed.
+This change reduces one source of slowdown. Full-speed title progression and
+playable input remain open.
+Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-ee-precise-production-20261213`.
