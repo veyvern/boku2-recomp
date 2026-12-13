@@ -1,0 +1,76 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 340e059..76cfcd5 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -352,7 +352,9 @@ namespace ps2x::iop::detail
+                 return ImportDisposition::Handled;
+
+             const bool isCdvdman = iequals(call.library, "cdvdman");
+-            if (isCdvdman && (call.ordinal == 75u || (call.ordinal == 50u && a0 == static_cast<uint32_t>(-9))))
++            if (isCdvdman && (call.ordinal == 75u || (call.ordinal == 50u &&
++                                      (a0 == static_cast<uint32_t>(-9) || a0 == static_cast<uint32_t>(-3) ||
++                                       a0 == static_cast<uint32_t>(-12)))))
+             {
+                 // sceCdSC(-9) reports the provider's IRX version, distinct from its export table version.
+                 // sceCdMmode updates the provider's media mode, which its own reads check.
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index ceaf2a9..97d189d 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -20,6 +20,11 @@ namespace ps2x::iop::detail
+         constexpr uint32_t kFileioSid = 0x80000001u;
+         constexpr uint32_t kLoadfileSid = 0x80000006u;
+         constexpr uint32_t kRxSoundSid = 0x0000D000u;
++        constexpr uint32_t kCdvdDiskReadySid = 0x8000059Au;
++        constexpr uint32_t kCdvdNcmdSid = 0x80000595u;
++        constexpr uint32_t kPadmanSid = 0x80000100u;
++        constexpr uint32_t kPadmanAuxSid = 0x80000101u;
++        constexpr uint32_t kMcservSid = 0x80000400u;
+         constexpr uint32_t kFileioCompletion = 0x80000011u;
+         constexpr uint32_t kIopHeapSid = 0x80000003u;
+         constexpr uint32_t kCdvdInitSid = 0x80000592u;
+@@ -490,7 +495,9 @@ namespace ps2x::iop::detail
+             SifPacket reply{
+                 kRpcPacketSize, 0u, kRpcEnd, 0u, 0u, command[5], 0u, command[7], command[2]};
+             const bool discServiceBind = m_discSif &&
+-                (command[8] == kFileioSid || command[8] == kLoadfileSid || command[8] == kRxSoundSid);
++                (command[8] == kFileioSid || command[8] == kLoadfileSid || command[8] == kRxSoundSid ||
++                 command[8] == kCdvdDiskReadySid || command[8] == kCdvdNcmdSid ||
++                 command[8] == kPadmanSid || command[8] == kPadmanAuxSid || command[8] == kMcservSid);
+             if (command[2] == kRpcBind &&
+                 (discServiceBind || command[8] == kIopHeapSid || command[8] == kCdvdInitSid || command[8] == kCdvdScmdSid))
+             {
+diff --git a/ps2xIOP/tests/iop_emulator_tests.cpp b/ps2xIOP/tests/iop_emulator_tests.cpp
+index 64a3b96..ab8bf00 100644
+--- a/ps2xIOP/tests/iop_emulator_tests.cpp
++++ b/ps2xIOP/tests/iop_emulator_tests.cpp
+@@ -160,6 +160,29 @@ namespace
+             eeWord(mailbox + 44u) != 0u)
+             return false;
+         host.zeroGuest(mailbox, 64u);
++        uint32_t startupDescriptor = descriptor + 0x80u;
++        for (const uint32_t sid : {0x8000059Au, 0x80000595u, 0x80000100u, 0x80000101u, 0x80000400u})
++        {
++            host.zeroGuest(mailbox, 64u);
++            bind[8] = sid;
++            submit(bind);
++            if (eeWord(mailbox + 36u) != 0u)
++                return false;
++            host.zeroGuest(mailbox, 64u);
++
++            cpu.gpr[4] = startupDescriptor;
++            startupDescriptor += 0x40u;
++            cpu.gpr[5] = sid;
++            if (!rpc.dispatchSifCmdImport(17u, cpu))
++                return false;
++            submit(bind);
++            if (eeWord(mailbox + 36u) != cpu.gpr[4] || eeWord(mailbox + 40u) != 0x1200u)
++            {
++                std::cerr << "registered startup RPC must bind to its disc descriptor\\n";
++                return false;
++            }
++        }
++        host.zeroGuest(mailbox, 64u);
+         bind[8] = 0x80000001u;
+         cpu.gpr[4] = descriptor + 0x40u;
+         cpu.gpr[5] = bind[8];
