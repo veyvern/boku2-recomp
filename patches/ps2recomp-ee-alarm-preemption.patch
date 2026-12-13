@@ -1,0 +1,94 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index ccb8b26..7ee4602 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -13,6 +13,11 @@
+ namespace
+ {
+     constexpr int kBootMainPriority = 1;
++    bool isInterruptInvocation(GuestInvocationKind kind)
++    {
++        return kind == GuestInvocationKind::Interrupt || kind == GuestInvocationKind::Alarm;
++    }
++
+     constexpr int KE_OK = 0;
+     constexpr int KE_ERROR = -1;
+     constexpr int KE_ILLEGAL_PRIORITY = -403;
+@@ -302,7 +307,7 @@ void EeScheduler::run()
+
+         try
+         {
+-            m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
++            m_insideInterrupt = !running->invocations.empty() && isInterruptInvocation(running->invocations.back().kind);
+             m_guestExecuting.store(true, std::memory_order_release);
+             function(m_rdram, &context, &m_runtime);
+             m_guestExecuting.store(false, std::memory_order_release);
+@@ -384,7 +389,7 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+     {
+         m_rescheduleRequested = true;
+         m_timeSliceExpired = true;
+-        if (running->invocations.empty() || running->invocations.back().kind != GuestInvocationKind::Interrupt)
++        if (running->invocations.empty() || !isInterruptInvocation(running->invocations.back().kind))
+             return true;
+     }
+
+@@ -1760,7 +1765,7 @@ void EeScheduler::applyPendingPreemption()
+     assert(self != nullptr);
+     // A checkpoint can split an interrupt handler across generated functions.
+     // Honor its wakeups only after the handler has returned.
+-    if (!self->invocations.empty() && self->invocations.back().kind == GuestInvocationKind::Interrupt)
++    if (!self->invocations.empty() && isInterruptInvocation(self->invocations.back().kind))
+         return;
+     enqueueReady(*self, !m_timeSliceExpired);
+     m_currentThreadId = 0;
+diff --git a/ps2xTest/src/ps2_runtime_interrupt_tests.cpp b/ps2xTest/src/ps2_runtime_interrupt_tests.cpp
+index 33922b3..4f56cb7 100644
+--- a/ps2xTest/src/ps2_runtime_interrupt_tests.cpp
++++ b/ps2xTest/src/ps2_runtime_interrupt_tests.cpp
+@@ -243,11 +243,22 @@ namespace
+                                            PS2Runtime::GuestBranchKind::DirectJump, "IRQ handler tail");
+     }
+
++    bool g_semaDriverUsesAlarm = false;
++
+     void schedulerISemaDriver(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
+     {
+         g_dispatchTrace.push_back(2);
+         ctx->pc = kISemaDriverTailPc;
+-        runtime->eeScheduler().dispatchIrq(true, 5u);
++        EeScheduler &scheduler = runtime->eeScheduler();
++        if (g_semaDriverUsesAlarm)
++        {
++            scheduler.setAlarm(1, kISemaHandlerPc, 0u, 0u, 0u);
++            scheduler.accountCycles(20'000u);
++        }
++        else
++        {
++            scheduler.dispatchIrq(true, 5u);
++        }
+     }
+
+     void schedulerISemaDriverTail(uint8_t *, R5900Context *ctx, PS2Runtime *)
+@@ -616,9 +627,12 @@ void register_ps2_runtime_interrupt_tests()
+             t.IsFalse(g_invocationQueueSpChanged, "sequential callbacks should reuse the same stack depth");
+         });
+
+-        tc.Run("iSignalSema defers selection until IRQ return", [](TestCase &t)
++        for (const bool useAlarm : {false, true})
++        tc.Run(useAlarm ? "iSignalSema defers selection until alarm return"
++                        : "iSignalSema defers selection until IRQ return", [useAlarm](TestCase &t)
+         {
+             TestEnv env;
++            g_semaDriverUsesAlarm = useAlarm;
+             env.runtime.registerFunction(kISemaWaitPc, schedulerISemaWait);
+             env.runtime.registerFunction(kISemaResumePc, schedulerISemaResume);
+             env.runtime.registerFunction(kISemaDriverPc, schedulerISemaDriver);
+@@ -635,7 +649,7 @@ void register_ps2_runtime_interrupt_tests()
+
+             const std::vector<int> expected{1, 2, 3, 4, 5};
+             t.IsTrue(g_dispatchTrace == expected,
+-                     "iSignalSema should make the waiter ready but finish the IRQ frame before selecting it");
++                     "iSignalSema should make the waiter ready but finish the callback before selecting it");
+             t.Equals(g_resumedResult, g_testSemaphoreId,
+                      "the resumed waiter should receive the semaphore id from the direct FIFO handoff");
+             const EeSemaphore *semaphore = env.runtime.eeScheduler().semaphore(g_testSemaphoreId);
