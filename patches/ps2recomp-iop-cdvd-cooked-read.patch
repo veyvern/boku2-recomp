@@ -1,0 +1,73 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index dda9df8..5bf5ec3 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -838,7 +838,7 @@ namespace ps2x::iop::detail
+     {
+         auto &device = *m_impl;
+         const size_t paramCount = std::exchange(device.nParamCount, 0u);
+-        if (command != 0x08u)
++        if (command != 0x08u && command != 0x06u)
+             return;
+
+         const auto paramWord = [&](size_t offset)
+@@ -850,7 +850,8 @@ namespace ps2x::iop::detail
+         };
+         const uint32_t lsn = paramWord(0u);
+         const uint32_t sectors = paramWord(4u);
+-        constexpr size_t frameSize = 2064u;
++        const bool rawDvd = command == 0x08u;
++        const size_t frameSize = rawDvd ? 2064u : kSectorSize;
+         constexpr uint32_t dvdSectorBase = 0x30000u;
+         // shortcut: layer-0 reads with DMA already armed for the entire command; extend for rearmed DMA or layer 1.
+         if (paramCount != device.nParams.size() || sectors == 0u || sectors > IopMemory::RamSize / frameSize ||
+@@ -866,8 +867,9 @@ namespace ps2x::iop::detail
+         for (uint32_t sector = 0u; sector < sectors; ++sector)
+         {
+             auto *frame = frames.data() + sector * frameSize;
+-            writeBe32(frame, 0x20000000u | (dvdSectorBase + lsn + sector));
+-            if (!device.readImageSectors(lsn + sector, frame + 12u, kSectorSize))
++            if (rawDvd)
++                writeBe32(frame, 0x20000000u | (dvdSectorBase + lsn + sector));
++            if (!device.readImageSectors(lsn + sector, frame + (rawDvd ? 12u : 0u), kSectorSize))
+             {
+                 device.nError = kCdvdErrorRead;
+                 device.nReady = kNReady | kNError;
+diff --git a/ps2xIOP/tests/iop_emulator_tests.cpp b/ps2xIOP/tests/iop_emulator_tests.cpp
+index 7d0df41..64a3b96 100644
+--- a/ps2xIOP/tests/iop_emulator_tests.cpp
++++ b/ps2xIOP/tests/iop_emulator_tests.cpp
+@@ -1417,10 +1417,32 @@ namespace
+                 return false;
+         }
+         const auto interrupt = memory.takeDmaStart();
+-        return expect(memory.read32(madrReg) == destination + 0x2040u &&
++        const auto dvdComplete = expect(memory.read32(madrReg) == destination + 0x2040u &&
+                           memory.read32(bcrReg) == 12u && memory.read32(chcrReg) == (chcr & ~(1u << 24u)) &&
+                           memory.read8(0xBF402005u) == 0x4Cu && memory.read8(0xBF402008u) == 1u &&
+                           interrupt && interrupt->irq == 2 && !memory.hasDmaStart(),
+                       "four-frame DMA3 must complete the command once with final registers and status");
++        if (!dvdComplete)
++            return false;
++
++        memory.reset();
++        cdvd.reset();
++        constexpr uint32_t cookedBcr = 0x00100020u;
++        memory.write32(madrReg, destination);
++        memory.write32(bcrReg, cookedBcr);
++        memory.write32(chcrReg, chcr);
++        for (const uint8_t param : std::array<uint8_t, 11>{16, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0})
++            memory.write8(0xBF402005u, param);
++        memory.write8(0xBF402004u, 6u);
++
++        std::array<uint8_t, 2048> cooked{};
++        const auto cookedInterrupt = memory.takeDmaStart();
++        return expect(memory.readRam(destination, cooked.data(), cooked.size()) && cooked == host.sector &&
++                          memory.read32(madrReg) == destination + cooked.size() &&
++                          memory.read32(bcrReg) == (cookedBcr & 0xFFFFu) &&
++                          memory.read32(chcrReg) == (chcr & ~(1u << 24u)) &&
++                          memory.read8(0xBF402005u) == 0x4Cu && memory.read8(0xBF402008u) == 1u &&
++                          cookedInterrupt && cookedInterrupt->irq == 2 && !memory.hasDmaStart(),
++                      "NCMD 06 must deliver the 2048-byte payload and complete DMA3 once");
+     }
+ }
