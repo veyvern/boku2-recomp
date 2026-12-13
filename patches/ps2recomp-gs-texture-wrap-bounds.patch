@@ -1,0 +1,54 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -299,4 +299,30 @@
+         span.count = static_cast<uint32_t>(std::min<uint64_t>(last - first + 1u, kVramPageCount));
+         return span;
++    }
++
++    struct TextureAxisBounds
++    {
++        uint32_t first;
++        uint32_t last;
++    };
++
++    TextureAxisBounds textureAxisBounds(uint32_t size, uint32_t mode, uint32_t regionMin, uint32_t regionMax)
++    {
++        // Match wrapTextureCoordinate for every input coordinate, including bilinear taps.
++        if (mode == 2u)
++            return {std::min(regionMin, regionMax), regionMax};
++        if (mode == 3u)
++            return {regionMax, regionMin | regionMax};
++        return {0u, std::max(size, 1u) - 1u};
++    }
++
++    PageSpan texturePageSpan(const GSDrawState &state)
++    {
++        const auto &ctx = state.context;
++        const auto &tex = ctx.tex0;
++        const uint64_t clamp = ctx.clamp;
++        const auto u = textureAxisBounds(state.textureWidth, clamp & 3u, (clamp >> 4) & 0x3FFu, (clamp >> 14) & 0x3FFu);
++        const auto v = textureAxisBounds(state.textureHeight, (clamp >> 2) & 3u, (clamp >> 24) & 0x3FFu, (clamp >> 34) & 0x3FFu);
++        return pageSpan(tex.tbp0, tex.tbw, tex.psm, u.first, v.first, u.last, v.last);
+     }
+
+@@ -1068,8 +1094,5 @@
+     if (state.prim.tme)
+     {
+-        const auto &tex = ctx.tex0;
+-        const uint32_t extentU = (ctx.clamp & 0x2u) != 0u ? 1024u : std::max<uint32_t>(state.textureWidth, 1u);
+-        const uint32_t extentV = ((ctx.clamp >> 2) & 0x2u) != 0u ? 1024u : std::max<uint32_t>(state.textureHeight, 1u);
+-        texture = pageSpan(tex.tbp0, tex.tbw, tex.psm, 0u, 0u, extentU - 1u, extentV - 1u);
++        texture = texturePageSpan(state);
+     }
+     // T8H/T4HL/T4HH sample only the top byte of 32-bit words, which RGB24/Z24 writes leave alone, so
+@@ -2160,8 +2183,5 @@
+     if (state.prim.tme)
+     {
+-        const auto &tex = ctx.tex0;
+-        const uint32_t extentU = (ctx.clamp & 0x2u) != 0u ? 1024u : std::max<uint32_t>(state.textureWidth, 1u);
+-        const uint32_t extentV = ((ctx.clamp >> 2) & 0x2u) != 0u ? 1024u : std::max<uint32_t>(state.textureHeight, 1u);
+-        const PageSpan texture = pageSpan(tex.tbp0, tex.tbw, tex.psm, 0u, 0u, extentU - 1u, extentV - 1u);
++        const PageSpan texture = texturePageSpan(state);
+         copyOnMiss = spansOverlap(texture, frame) || spansOverlap(texture, depth);
+     }

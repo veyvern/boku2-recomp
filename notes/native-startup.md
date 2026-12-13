@@ -401,3 +401,22 @@ production rose from 18,111 to 28,869 stereo frames/s. Host audio still
 underruns at 48 kHz. Three GS and five IOP tests passed.
 
 Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-gs-finish-queue-20261213`.
+
+### Verified texture wrap bounds
+
+Apply [the texture bounds patch](../patches/ps2recomp-gs-texture-wrap-bounds.patch)
+to the pinned runtime. Raster batching and texture snapshots now use the same
+coordinate bounds as the GS sampler. In the captured title draw, region clamp
+limits texture reads to VRAM pages 235–310. The previous estimate wrapped
+through the depth buffer and sent those draws down the standalone path.
+
+On the Ryzen 7 7435HS Windows 11 host with CPU GS, OpenGL presentation and
+640×448 output, a serial same-executable A/B increased median guest throughput
+from 34.8 to 48.1 VBlanks/s across title windows ending at fields 900–1550.
+Median PCM production increased from 27,854 to 38,446 stereo frames/s. The
+exact-patch replay matched scanout fields 750 and 752, captured GIF traffic,
+and the common 1,683,968 stereo PCM frames of the queued-FINISH baseline.
+Host playback at 48 kHz still underruns. Three GS tests, a focused address
+coverage check with 75,264 samples, and five IOP tests passed.
+
+Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-gs-texture-bounds-final-20261213`.
