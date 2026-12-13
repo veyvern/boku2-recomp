@@ -1,0 +1,40 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -3879,4 +3879,36 @@
+     };
+
++    uint32_t livePage = 0u;
++    if (dpsm == GS_PSM_CT32 && m_uploadCarryBytes == 0u && !m_texturePageCache.LivePage(livePage))
++    {
++        // No live texture page can require snapshotting during this locked upload.
++        const uint32_t pixels = std::min(sizeBytes / 4u, m_transferState.totalPixels - m_transferState.copiedPixels);
++        const auto write = m_writeVramFuncs[GS_PSM_CT32];
++        uint32_t transferColumn = column;
++        uint32_t transferY = m_transfer.trxpos.dsay + row;
++        for (uint32_t written = 0u; written < pixels; ++transferY)
++        {
++            const uint32_t count = std::min(rrw - transferColumn, pixels - written);
++            const uint32_t x = dsax + transferColumn;
++            for (uint32_t i = 0; i < count; ++i)
++            {
++                uint32_t value = 0u;
++                std::memcpy(&value, data + (written + i) * 4u, sizeof(value));
++                write(m_vram, dbp, dbw, x + i, transferY, value);
++            }
++            written += count;
++            transferColumn = 0u;
++        }
++        if (pixels != 0u)
++            advancePixel(pixels);
++        offset = pixels * 4u;
++        if (m_transferState.direction == 0u && offset < sizeBytes)
++        {
++            m_uploadCarryBytes = sizeBytes - offset;
++            std::memcpy(m_uploadCarry.data(), data + offset, m_uploadCarryBytes);
++        }
++        return;
++    }
++
+     uint32_t bytesPerPixel = 0u;
+     switch (dpsm)

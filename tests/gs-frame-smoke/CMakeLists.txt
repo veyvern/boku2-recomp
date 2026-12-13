@@ -32,3 +32,7 @@ enable_testing()
 add_test(NAME gs_synthetic_first_frame COMMAND gs_frame_smoke)
 add_test(NAME gs_async_finish_frame COMMAND gs_frame_smoke --async-finish)
 add_test(NAME gs_scanout_display_modes COMMAND gs_scanout_test)
+
+add_executable(gs_ct32_upload gs_ct32_upload.cpp)
+target_link_libraries(gs_ct32_upload PRIVATE gs_test_runtime)
+add_test(NAME gs_ct32_upload COMMAND gs_ct32_upload)

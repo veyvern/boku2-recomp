@@ -420,3 +420,21 @@ Host playback at 48 kHz still underruns. Three GS tests, a focused address
 coverage check with 75,264 samples, and five IOP tests passed.
 
 Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-gs-texture-bounds-final-20261213`.
+
+### Verified CT32 upload batching
+
+Apply [the CT32 upload patch](../patches/ps2recomp-gs-ct32-upload.patch).
+CT32 uploads with no live texture-cache page use the existing swizzled
+writer and advance transfer state once per chunk. The per-pixel path
+handles live cached pages and partial pixels carried from a prior chunk.
+
+On the same Ryzen 7 7435HS Windows 11 host with CPU GS and OpenGL
+presentation at 640×448, a serial same-executable A/B at title fields
+900–1550 raised median guest throughput from 44.3 to 47.6 VBlanks/s
+and PCM production from 35,464 to 37,871 stereo frames/s. The exact patch
+matched fields 750 and 753 in RGBA, VRAM and display registers, as well
+as the GIF capture and 1,636,864 common PCM frames from the preceding
+release replay. The 48 kHz host stream still underruns. Four GS tests
+and five IOP suites passed.
+
+Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-gs-ct32-upload-final-20261213`.
