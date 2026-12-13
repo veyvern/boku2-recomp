@@ -455,3 +455,26 @@ GIF capture and 1,636,864 common PCM frames matched. Host audio still
 underruns. The VIF/GIF suite passed three tests and IOP passed five.
 
 Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-gif-status-final-20261213`.
+
+### Verified VU pipeline retirement
+
+Apply the [VU cycle-boundary patch](../patches/ps2recomp-vu-cycle-boundary-retirement.patch)
+from the pinned PS2Recomp source root. The interpreter commits ready pipeline
+writes when advancing a cycle, before XGKICK reads VU memory. Fresh execution
+starts with empty pipelines. Resumed execution starts at a committed boundary.
+The patch removes the second scan at the start of each instruction pair.
+
+On the Ryzen 7 7435HS Windows 11 host with asynchronous CPU GS and OpenGL
+presentation at 640×448, the median VIF1 DMA start store in the wooded-path
+scene fell from 434.6 to 349.1 ms over 40 matched guest fields. All 508 sampled
+VU1 call records retained the same entry and exit PCs, guest cycle counts,
+and stop reasons. Display registers, RGBA, and VRAM matched at fields 750,
+753, 2160, 2241, and 2251. All 91 focused VU tests passed on both builds.
+The exact patch relink also passed all 91 tests. Its median was 338.9 ms
+in the same field window, with matching display registers, RGBA, and VRAM
+at captured fields 750, 753, 2160, and 2251.
+
+Entry `0x0288` still hit the 65,536-cycle budget in 213 of the 508 sampled
+calls. The next check is the counter feeding its `IBNE` at `0x0DE0`.
+Local replay labels `coordinator-postfade-vu-cycles-20261213` and
+`coordinator-postfade-vu-retire-20261213`.
