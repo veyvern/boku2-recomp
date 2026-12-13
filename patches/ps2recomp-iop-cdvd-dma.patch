@@ -1,0 +1,429 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 51c907d..668d586 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -10,6 +10,9 @@ namespace ps2x::iop::detail
+ {
+     namespace
+     {
++        constexpr uint32_t kDmaCdvdMadr = 0x1F8010B0u;
++        constexpr uint32_t kDmaCdvdBcr = 0x1F8010B4u;
++        constexpr uint32_t kDmaCdvdChcr = 0x1F8010B8u;
+         constexpr uint32_t kDmaSpu0Chcr = 0x1F8010C8u;
+         constexpr uint32_t kDmaSpu1Chcr = 0x1F801508u;
+         constexpr uint32_t kDmaStart = 1u << 24u;
+@@ -60,8 +63,12 @@ namespace ps2x::iop::detail
+             return m_ram[phys];
+         if (phys >= ScratchBase && phys < ScratchBase + ScratchSize)
+             return m_scratch[phys - ScratchBase];
+-        if (m_cdvd && phys == 0x1F402005u)
+-            return m_cdvd->readNReady();
++        if (m_cdvd && phys == 0x1F402005u)
++            return m_cdvd->readNReady();
++        if (m_cdvd && phys == 0x1F402006u)
++            return m_cdvd->readNError();
++        if (m_cdvd && phys == 0x1F402008u)
++            return m_cdvd->readInterruptStatus();
+         if (m_cdvd && phys == 0x1F40200Fu)
+             return m_cdvd->readDiskType();
+         if (m_cdvd && phys == 0x1F402017u)
+@@ -142,12 +149,24 @@ namespace ps2x::iop::detail
+             m_spu2.write16(phys & ~1u, static_cast<uint16_t>((current & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift)));
+             return;
+         }
++        if (m_cdvd && phys == 0x1F402005u)
++        {
++            m_cdvd->writeNParam(value);
++            return;
++        }
++        if (m_cdvd && phys == 0x1F402008u)
++        {
++            m_cdvd->ackInterrupt(value);
++            return;
++        }
+         const uint32_t aligned = phys & ~3u;
+         uint32_t current = readHardware32(aligned);
+         const uint32_t shift = (phys & 3u) * 8u;
+         current = (current & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift);
+         writeHardware32(aligned, current);
+-        if (m_cdvd && phys == 0x1F402016u)
++        if (m_cdvd && phys == 0x1F402004u)
++            m_cdvd->writeNCommand(value);
++        else if (m_cdvd && phys == 0x1F402016u)
+             m_cdvd->writeSCommand(value);
+         else if (m_cdvd && phys == 0x1F402017u)
+             m_cdvd->writeSDataIn(value);
+@@ -401,6 +420,23 @@ namespace ps2x::iop::detail
+         }
+     }
+ 
++    bool IopMemory::transferCdvdDma(const uint8_t *frame, size_t size)
++    {
++        const uint32_t chcr = readHardware32(kDmaCdvdChcr);
++        const uint32_t bcr = readHardware32(kDmaCdvdBcr);
++        const uint32_t madr = readHardware32(kDmaCdvdMadr);
++        const uint32_t wordsPerBlock = bcr & 0xFFFFu;
++        // shortcut: only the observed device-to-RAM DMA mode and a one-frame BCR; extend with a multi-frame trace.
++        if (chcr != 0x41000200u || wordsPerBlock * (bcr >> 16u) != size / 4u ||
++            (madr & 3u) != 0u || madr >= RamSize || !writeRam(madr, frame, size))
++            return false;
++
++        m_hardware[kDmaCdvdMadr] = madr + static_cast<uint32_t>(size);
++        m_hardware[kDmaCdvdBcr] = wordsPerBlock;
++        m_hardware[kDmaCdvdChcr] = chcr & ~kDmaStart;
++        return true;
++    }
++
+     void IopMemory::queueInterrupt(int irq, uint64_t delayCycles)
+     {
+         m_dmaStarts.push_back(DmaStart{irq, delayCycles});
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index d83c8e5..fbeacd9 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -162,6 +162,7 @@ namespace ps2x::iop::detail
+         void markOwned(uint32_t address, size_t size);
+         void writeSio2(uint32_t address, uint32_t value);
+         void runSio2Dma(uint32_t chcrAddress, uint32_t chcr);
++        [[nodiscard]] bool transferCdvdDma(const uint8_t *frame, size_t size);
+         void queueInterrupt(int irq, uint64_t delayCycles);
+ 
+         std::vector<uint8_t> m_ram;
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index 74c10a5..dc14377 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -25,6 +25,11 @@ namespace ps2x::iop::detail
+     namespace
+     {
+         constexpr uint32_t kSectorSize = 2048u;
++        constexpr uint8_t kNReady = 0x4Cu;
++        constexpr uint8_t kNBusy = 0x8Cu;
++        constexpr uint8_t kNError = 0x01u;
++        constexpr uint8_t kReadComplete = 0x01u;
++        constexpr int kCdvdIrq = 2;
+         constexpr uint32_t kPrimaryVolumeDescriptorLsn = 16u;
+         constexpr uint32_t kVolumeDescriptorTerminatorLsn = 17u;
+         constexpr uint32_t kFirstDirectoryLsn = 20u;
+@@ -192,6 +197,10 @@ namespace ps2x::iop::detail
+         void reset()
+         {
+             closeFiles();
++            nParamCount = 0u;
++            nReady = kNReady;
++            nError = 0u;
++            interruptStatus = 0u;
+             subcommandResults.clear();
+             pendingSubcommandInput = SubcommandInput::Empty;
+             callback = {};
+@@ -697,16 +706,25 @@ namespace ps2x::iop::detail
+             return host.readHostFile(node->handle, offset, destination, wanted, bytesRead) && bytesRead == wanted;
+         }
+ 
+-        bool openImage()
++        bool openImage()
+         {
+             const std::string path = host.hostPath(HostPathKind::CdImage);
+             if (path.empty())
+                 return false;
+             if (imageHandle == 0u)
+                 imageHandle = host.openHostFile(path);
+-            return imageHandle != 0u;
+-        }
+-
++            return imageHandle != 0u;
++        }
++
++        bool readImageSectors(uint32_t lsn, uint8_t *destination, size_t byteCount)
++        {
++            size_t bytesRead = 0u;
++            return openImage() &&
++                   host.readHostFile(imageHandle, static_cast<uint64_t>(lsn) * kSectorSize,
++                                     destination, byteCount, bytesRead) &&
++                   bytesRead == byteCount;
++        }
++
+         bool readSectors(uint32_t lsn, uint32_t sectors, uint32_t destination)
+         {
+             if (sectors == 0u)
+@@ -723,17 +741,7 @@ namespace ps2x::iop::detail
+             const size_t byteCount = static_cast<size_t>(byteCount64);
+             std::vector<uint8_t> bytes(byteCount, 0u);
+ 
+-            bool read = false;
+-            if (openImage())
+-            {
+-                size_t bytesRead = 0u;
+-                read = host.readHostFile(imageHandle,
+-                                         static_cast<uint64_t>(lsn) * kSectorSize,
+-                                         bytes.data(),
+-                                         byteCount,
+-                                         bytesRead) &&
+-                       bytesRead == byteCount;
+-            }
++            bool read = readImageSectors(lsn, bytes.data(), byteCount);
+ 
+             if (!read && buildVirtualIso())
+             {
+@@ -760,6 +768,11 @@ namespace ps2x::iop::detail
+         IopHost &host;
+         IopMemory &memory;
+         IopKernel &kernel;
++        std::array<uint8_t, 11> nParams{};
++        size_t nParamCount = 0u;
++        uint8_t nReady = kNReady;
++        uint8_t nError = 0u;
++        uint8_t interruptStatus = 0u;
+         // shortcut: recognize only a single zero byte; buffer parameters when another SCMD needs them.
+         enum class SubcommandInput { Empty, SingleZero, Unsupported };
+         SubcommandInput pendingSubcommandInput = SubcommandInput::Empty;
+@@ -792,12 +805,78 @@ namespace ps2x::iop::detail
+         m_impl->memory.m_cdvd = nullptr;
+     }
+ 
+-    uint8_t IopCdvd::readNReady() const noexcept
+-    {
+-        // shortcut: N-READY stays at its reset idle value until normal MMIO commands are modeled.
+-        // Reset readiness is independent of media mounting and guest sceCdInit.
+-        return 0x4Cu;
+-    }
++    uint8_t IopCdvd::readNReady() const noexcept
++    {
++        return m_impl->nReady;
++    }
++
++    uint8_t IopCdvd::readNError() noexcept
++    {
++        return std::exchange(m_impl->nError, 0u);
++    }
++
++    uint8_t IopCdvd::readInterruptStatus() const noexcept
++    {
++        return m_impl->interruptStatus;
++    }
++
++    void IopCdvd::ackInterrupt(uint8_t value) noexcept
++    {
++        m_impl->interruptStatus &= static_cast<uint8_t>(~value);
++    }
++
++    void IopCdvd::writeNParam(uint8_t value) noexcept
++    {
++        auto &device = *m_impl;
++        if (device.nParamCount < device.nParams.size())
++            device.nParams[device.nParamCount++] = value;
++        else
++            device.nParamCount = device.nParams.size() + 1u;
++    }
++
++    void IopCdvd::writeNCommand(uint8_t command)
++    {
++        auto &device = *m_impl;
++        const size_t paramCount = std::exchange(device.nParamCount, 0u);
++        if (command != 0x08u)
++            return;
++
++        const auto paramWord = [&](size_t offset)
++        {
++            uint32_t value = 0u;
++            for (size_t i = 0u; i < 4u; ++i)
++                value |= static_cast<uint32_t>(device.nParams[offset + i]) << (i * 8u);
++            return value;
++        };
++        const uint32_t lsn = paramWord(0u);
++        constexpr uint32_t dvdSectorBase = 0x30000u;
++        // shortcut: only one layer-0 DVD sector; extend when multi-sector or layer-1 reads are verified.
++        if (paramCount != device.nParams.size() || paramWord(4u) != 1u ||
++            device.nParams[10] != 0u || lsn > 0xFFFFFFu - dvdSectorBase)
++        {
++            device.nError = 0x22u;
++            device.nReady = kNReady | kNError;
++            return;
++        }
++
++        device.nReady = kNBusy;
++        std::array<uint8_t, 2064> frame{};
++        writeBe32(frame.data(), 0x20000000u | (dvdSectorBase + lsn));
++        if (!device.readImageSectors(lsn, frame.data() + 12u, kSectorSize) ||
++            !device.memory.transferCdvdDma(frame.data(), frame.size()))
++        {
++            device.nError = kCdvdErrorRead;
++            device.nReady = kNReady | kNError;
++            return;
++        }
++
++        device.nError = 0u;
++        device.nReady = kNReady;
++        const bool raiseIrq = (device.interruptStatus & kReadComplete) == 0u;
++        device.interruptStatus |= kReadComplete;
++        if (raiseIrq)
++            device.memory.queueInterrupt(kCdvdIrq, 0u);
++    }
+ 
+     uint8_t IopCdvd::readDiskType()
+     {
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.h b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+index 706ddad..f41f3da 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.h
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+@@ -41,7 +41,12 @@ namespace ps2x::iop::detail
+     private:
+         friend class IopMemory;
+ 
+-        [[nodiscard]] uint8_t readNReady() const noexcept;
++        [[nodiscard]] uint8_t readNReady() const noexcept;
++        [[nodiscard]] uint8_t readNError() noexcept;
++        [[nodiscard]] uint8_t readInterruptStatus() const noexcept;
++        void ackInterrupt(uint8_t value) noexcept;
++        void writeNParam(uint8_t value) noexcept;
++        void writeNCommand(uint8_t command);
+         [[nodiscard]] uint8_t readDiskType();
+         [[nodiscard]] uint8_t readSReady() const noexcept;
+         [[nodiscard]] uint8_t readSDataOut() noexcept;
+diff --git a/ps2xIOP/tests/iop_emulator_tests.cpp b/ps2xIOP/tests/iop_emulator_tests.cpp
+index 660d958..9823c8e 100644
+--- a/ps2xIOP/tests/iop_emulator_tests.cpp
++++ b/ps2xIOP/tests/iop_emulator_tests.cpp
+@@ -1254,11 +1254,141 @@ namespace
+             std::cerr << "FAIL: " << message << '\n';
+         return value;
+     }
++
++    bool testCdvdDma3()
++    {
++        class ImageHost final : public TestHost
++        {
++        public:
++            std::string hostPath(HostPathKind kind) const override
++            {
++                return kind == HostPathKind::CdImage ? "test.iso" : "";
++            }
++            uint64_t openHostFile(std::string_view) override { ++opens; return 1u; }
++            bool readHostFile(uint64_t handle, uint64_t offset, void *out, size_t size, size_t &read) override
++            {
++                if (handle != 1u || offset != 16u * 2048u || size != sector.size())
++                    return false;
++                read = shortRead ? size - 1u : size;
++                std::memcpy(out, sector.data(), read);
++                return true;
++            }
++            std::array<uint8_t, 2048> sector{};
++            unsigned opens = 0u;
++            bool shortRead = false;
++        };
++
++        constexpr uint32_t module = 0x100u, load = 0x10000u, destination = 0x2E310u, result = 0x10300u;
++        constexpr uint32_t bcr = 0x002B000Cu, chcr = 0x41000200u;
++        constexpr std::array<uint8_t, 11> params{16, 0, 0, 0, 1, 0, 0, 0, 0x10, 0x83, 0};
++        const auto jal = [](uint32_t address) { return 0x0C000000u | (address >> 2u); };
++        const uint32_t entry[] = {
++            0x27BDFFE0u, 0xAFBF001Cu,               // save ra
++            0x24040002u, 0x00002821u,               // CDVD IRQ 2, mode 0
++            0x3C060001u, 0x34C60100u, 0x00003821u, // a2 = handler, a3 = 0
++            jal(load + 0x194u), 0u,                 // RegisterIntrHandler
++            0x24040002u, jal(load + 0x19Cu), 0u,   // EnableIntr
++            0x3C08BF80u, 0x3C090002u, 0x3529E310u, 0xAD0910B0u, // MADR
++            0x3C09002Bu, 0x3529000Cu, 0xAD0910B4u,               // BCR
++            0x3C094100u, 0x35290200u, 0xAD0910B8u,               // CHCR
++            0x3C08BF40u, 0x9109200Fu, 0u,         // TYPE pins the image before the command
++            0x3C0A0001u, 0x354A0200u, 0x240B000Bu, // t2 = parameter bytes, t3 = count
++            0x91490000u, 0x256BFFFFu,               // lbu t1,0(t2); --t3
++            0xA1092005u, 0x1560FFFCu, 0x254A0001u, // sb N-PARAM; loop; ++t2
++            0x24090008u, 0xA1092004u,               // NCMD = ReadDvd
++            0x8FBF001Cu, 0x00001021u, 0x27BD0020u, 0x03E00008u, 0u,
++        };
++        const uint32_t handler[] = {
++            0x3C08BF40u, 0x3C0A0001u,
++            0x91092008u, 0x240B0002u, 0xAD490300u, // capture CDVD I_STAT
++            0xA10B2008u, 0x91092008u, 0u, 0xAD490304u, // unrelated W1C bit
++            0x91092005u, 0x3C0C0002u, 0xAD490308u, // N-READY
++            0x358CE310u, 0x8D890000u, 0x240B0001u, 0xAD49030Cu, // frame header
++            0xA10B2008u, 0x91092008u, 0u, 0xAD490310u, // acknowledge completion
++            0x3C08BF80u, 0x8D0910B0u, 0x8D0B10B4u, 0x8D0C10B8u,
++            0xAD490314u, 0xAD4B0318u, 0xAD4C031Cu, // DMA3 registers
++            0x24020001u, 0x03E00008u, 0u,
++        };
++        const uint32_t imports[] = {
++            0x41E00000u, 0u, 0x00000101u, 0x72746E69u, 0x006E616Du, // intrman
++            0x03E00008u, 0x24000004u, 0x03E00008u, 0x24000006u, 0u, 0u,
++        };
++        ImageHost host;
++        for (size_t i = 0; i < host.sector.size(); ++i)
++            host.sector[i] = static_cast<uint8_t>(i * 31u + 1u);
++        writeMinimalIrx(host, module);
++        ProgramHeader program{};
++        std::memcpy(&program, host.guest.data() + module + sizeof(ElfHeader), sizeof(program));
++        program.filesz = 0x210u;
++        program.memsz = 0x320u;
++        std::memcpy(host.guest.data() + module + sizeof(ElfHeader), &program, sizeof(program));
++        auto *segment = host.guest.data() + module + 0x100u;
++        std::memcpy(segment, entry, sizeof(entry));
++        std::memcpy(segment + 0x100u, handler, sizeof(handler));
++        std::memcpy(segment + 0x180u, imports, sizeof(imports));
++        std::memcpy(segment + 0x200u, params.data(), params.size());
++
++        IopSubsystem iop(host);
++        const auto loaded = iop.loadModuleBuffer(module);
++        iop.runEeCycles(4096u);
++        std::array<uint32_t, 8> observed{};
++        std::array<uint8_t, 2064> frame{}, expected{};
++        expected[0] = 0x20;
++        expected[1] = 0x03;
++        expected[3] = 0x10;
++        std::copy(host.sector.begin(), host.sector.end(), expected.begin() + 12u);
++        if (!expect(loaded.handled && loaded.startResult == 0, "DVD DMA3 probe module must start") ||
++            !expect(iop.readMemory(destination, frame.data(), frame.size()) && frame == expected,
++                    "DVD DMA3 must write the complete 2064-byte frame") ||
++            !expect(host.opens == 1u, "DVD DMA3 must reuse TYPE's mounted image handle") ||
++            !expect(iop.readMemory(result, observed.data(), sizeof(observed)) &&
++                        observed == std::array<uint32_t, 8>{1u, 1u, 0x4Cu, 0x10000320u, 0u,
++                                                           destination + 2064u, 12u, chcr & ~(1u << 24u)},
++                    "registered CDVD IRQ2 handler must see the frame, final DMA3 state, and W1C status"))
++            return false;
++
++        using namespace ps2x::iop::detail;
++        IopMemory memory;
++        IopKernel kernel(memory);
++        IopCdvd cdvd(host, memory, kernel);
++        constexpr uint32_t madrReg = 0x1F8010B0u, bcrReg = madrReg + 4u, chcrReg = madrReg + 8u;
++        const auto rejected = [&](size_t paramBytes, uint32_t dmaAddress, uint32_t dmaBcr, uint32_t dmaChcr,
++                                  uint8_t sectorCount = 1u)
++        {
++            memory.reset();
++            cdvd.reset();
++            memory.write32(madrReg, dmaAddress);
++            memory.write32(bcrReg, dmaBcr);
++            memory.write32(chcrReg, dmaChcr);
++            for (size_t i = 0; i < paramBytes; ++i)
++                memory.write8(0xBF402005u, i == 4u ? sectorCount : params[i % params.size()]);
++            memory.write8(0xBF402004u, 8u);
++            return memory.read8(0xBF402008u) == 0u && !memory.hasDmaStart() &&
++                   memory.read8(0xBF402005u) == 0x4Du && memory.read8(0xBF402006u) != 0u &&
++                   memory.read8(0xBF402006u) == 0u &&
++                   memory.read32(madrReg) == dmaAddress && memory.read32(bcrReg) == dmaBcr &&
++                   memory.read32(chcrReg) == dmaChcr && !memory.ownsRamRange(dmaAddress, 1u);
++        };
++        if (!expect(rejected(10u, destination, bcr, chcr) && rejected(12u, destination, bcr, chcr),
++                    "malformed NCMD lengths must not complete DMA3") ||
++            !expect(rejected(11u, destination, bcr, chcr, 0u) && rejected(11u, destination, bcr, chcr, 2u),
++                    "unsupported NCMD sector counts must not complete DMA3") ||
++            !expect(rejected(11u, destination, bcr - (1u << 16u), chcr) &&
++                        rejected(11u, destination, bcr + (1u << 16u), chcr) &&
++                        rejected(11u, IopMemory::RamSize - 4u, bcr, chcr) &&
++                        rejected(11u, destination, bcr, chcr & ~(1u << 24u)),
++                    "invalid or unarmed DMA3 must leave RAM and channel state untouched"))
++            return false;
++        host.shortRead = true;
++        return expect(rejected(11u, destination, bcr, chcr), "short image read must not complete DMA3");
++    }
+ }
+ 
+ int main()
+ {
+-    if (!expect(fileioTransport(), "FILEIO must bind the registered server and deliver its worker result after RPC_END"))
++    if (!testCdvdDma3())
++        return 1;
++    if (!expect(fileioTransport(), "FILEIO must bind the registered server and deliver its worker result after RPC_END"))
+         return 1;
+     TestHost host(0x20000u);
+     IopSubsystem iop(host);
