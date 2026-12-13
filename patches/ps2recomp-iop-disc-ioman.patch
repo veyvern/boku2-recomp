@@ -1,0 +1,60 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -451,7 +451,10 @@ namespace ps2x::iop::detail
+                 setV0(0);
+                 return ImportDisposition::Handled;
+             }
+-            if (iequals(call.library, "ioman") && ioman.dispatchImport(call.ordinal, cpu, *this))
++            // Keep driver registration in the same IOMAN instance as the disc's file operations.
++            if (iequals(call.library, "ioman") &&
++                (!rpc.usesDiscSif() || imports.resolve(call.library, call.ordinal, call.version) == 0u) &&
++                ioman.dispatchImport(call.ordinal, cpu, *this))
+                 return ImportDisposition::Handled;
+             if (iequals(call.library, "sifman") && call.ordinal == 32u)
+             {
+diff --git a/ps2xIOP/tests/iop_import_version_tests.cpp b/ps2xIOP/tests/iop_import_version_tests.cpp
+--- a/ps2xIOP/tests/iop_import_version_tests.cpp
++++ b/ps2xIOP/tests/iop_import_version_tests.cpp
+@@ -180,6 +180,33 @@ namespace
+         require(result.moduleId > 0 && result.startResult == 0x13, "R3000A called wrong export version");
+     }
+ 
++    void discIomanUsesLinkedProvider()
++    {
++        Host host;
++        IopSubsystem iop(host);
++        constexpr uint32_t base = 0x10000u;
++        for (bool discSif : {false, true})
++        {
++            iop.reset(discSif);
++            auto ioman = provider(base, 0x0101u, 0x13u);
++            ioman.words(0x8Cu, {0x616D6F69u, 0x0000006Eu}); // ioman
++            for (uint32_t ordinal = 3; ordinal <= 20u; ++ordinal)
++                ioman.words(0x94u + 4u * ordinal, {base + 0x60u});
++            // The longer export table overlaps the shared fixture's loadcore stub.
++            ioman.words(0x10u, {0x0C000000u | ((base + 0x114u) >> 2u)});
++            ioman.words(0x100u, {0x41E00000u, 0u, 0x0101u, 0x64616F6Cu, 0x65726F63u,
++                                 0x03E00008u, 0x24000006u, 0u, 0u});
++            ioman.install(host);
++            require(iop.loadModuleBuffer(0x1000u).startResult == 0, "IOMAN provider registration failed");
++
++            auto client = consumer(0x0101u);
++            client.words(0x4Cu, {0x616D6F69u, 0x0000006Eu, 0x03E00008u, 0x24000014u});
++            client.install(host);
++            const auto result = iop.loadModuleBuffer(0x1000u);
++            require(result.startResult == (discSif ? 0x13 : -1), "AddDrv was dispatched to the wrong IOMAN");
++        }
++    }
++
+     void cdvdMmodeUsesLinkedProvider()
+     {
+         Host host;
+@@ -235,6 +262,7 @@ int main()
+         {"Ordinal lookup stays in the selected table", missingOrdinal},
+         {"LOADCORE query returns function array and honors major", queryFunctionArray},
+         {"Physical IRX consumer links correct version end to end", physicalImportsEndToEnd},
++        {"Disc AddDrv reaches the linked IOMAN provider", discIomanUsesLinkedProvider},
+         {"sceCdMmode updates the linked CDVDMAN provider", cdvdMmodeUsesLinkedProvider},
+     };
+     return run(tests);
