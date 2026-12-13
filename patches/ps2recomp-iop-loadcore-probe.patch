@@ -1,0 +1,193 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_loadcore.cpp b/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
+index 600bff8..f150262 100644
+--- a/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
+@@ -3,6 +3,7 @@
+ #include "../core/iop_cpu.h"
+ #include "iop_imports.h"
+ #include "../core/iop_memory.h"
++#include "../services/iop_module_loader.h"
+ 
+ namespace ps2x::iop::detail
+ {
+@@ -55,6 +56,9 @@ namespace ps2x::iop::detail
+             setV0(table != 0u ? table + 20u : 0u);
+             return true;
+         }
++        case 22: // ProbeExecutableObject
++            setV0(IopModuleLoader::probeExecutableObject(m_memory, a0, cpu.gpr[5]));
++            return true;
+         case 27: // SetRebootTimeLibraryHandlingMode
+             setV0(static_cast<uint32_t>(m_imports.setRebootTimeLibraryHandlingMode(a0, cpu.gpr[5])));
+             return true;
+diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.cpp b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
+index 207a102..3f26e73 100644
+--- a/ps2xIOP/src/emulator/services/iop_module_loader.cpp
++++ b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
+@@ -67,6 +67,16 @@ namespace ps2x::iop::detail
+             uint32_t align;
+         };
+ 
++        struct IopModHeader
++        {
++            uint32_t modId;
++            uint32_t entry;
++            uint32_t gp;
++            uint32_t textSize;
++            uint32_t dataSize;
++            uint32_t bssSize;
++        };
++
+         struct Elf32Shdr
+         {
+             uint32_t name;
+@@ -402,6 +412,49 @@ namespace ps2x::iop::detail
+                             }, 0u, bytes);
+     }
+ 
++    uint32_t IopModuleLoader::probeExecutableObject(IopMemory &memory, uint32_t imageAddress, uint32_t infoAddress)
++    {
++        constexpr uint32_t invalid = 0xFFFFFFFFu; // LOADCORE returns KE_ERROR.
++        const uint32_t address = IopMemory::physicalAddress(imageAddress);
++        if (address == 0u || address >= IopMemory::RamSize || infoAddress == 0u)
++            return invalid;
++
++        auto image = memory.ram().subspan(address);
++        if (const auto allocation = memory.allocationContaining(address))
++            image = image.first(allocation->size - (address - allocation->address));
++
++        Elf32Ehdr header{};
++        if (image.size() < sizeof(header))
++            return invalid;
++        std::memcpy(&header, image.data(), sizeof(header));
++        const bool relocatable = header.type == ET_SCE_IOPRELEXEC || header.type == ET_SCE_IOPRELEXEC2;
++        Elf32Phdr programs[2]{};
++        // shortcut: ELF/IRX only; add COFF when a retail caller needs it.
++        if (!validElfHeader(header) || (!relocatable && header.type != ET_EXEC) ||
++            header.phnum != 2u || header.phentsize != sizeof(Elf32Phdr) || header.phoff < header.ehsize ||
++            !checkedRange(image.size(), header.phoff, sizeof(programs)))
++            return invalid;
++
++        std::memcpy(programs, image.data() + header.phoff, sizeof(programs));
++        const auto &[metadata, load] = programs;
++        IopModHeader module{};
++        if (metadata.type != PT_SCE_IOPMOD || metadata.filesz < sizeof(module) ||
++            load.type != PT_LOAD || load.filesz > load.memsz || load.memsz > IopMemory::RamSize ||
++            (!relocatable && !checkedRange(IopMemory::RamSize, IopMemory::physicalAddress(load.vaddr), load.memsz)) ||
++            !validateElfRanges(image))
++            return invalid;
++
++        std::memcpy(&module, image.data() + metadata.offset, sizeof(module));
++        if (static_cast<uint64_t>(module.textSize) + module.dataSize + module.bssSize > load.memsz)
++            return invalid;
++
++        const uint32_t type = relocatable ? 4u : 3u;
++        // FileInfo is nine guest words, including the unrelocated pointers.
++        const uint32_t fileInfo[] = {type, module.entry, module.gp, load.vaddr, module.textSize,
++                                     module.dataSize, module.bssSize, load.memsz, module.modId};
++        return memory.writeRam(infoAddress, fileInfo, sizeof(fileInfo)) ? type : invalid;
++    }
++
+     IopImageLoadResult IopModuleLoader::load(std::span<const uint8_t> image, IopMemory &memory)
+     {
+         IopImageLoadResult result;
+diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.h b/ps2xIOP/src/emulator/services/iop_module_loader.h
+index c709eb8..9e3f4b8 100644
+--- a/ps2xIOP/src/emulator/services/iop_module_loader.h
++++ b/ps2xIOP/src/emulator/services/iop_module_loader.h
+@@ -45,6 +45,7 @@ namespace ps2x::iop::detail
+         [[nodiscard]] static bool readElfFromGuest(IopHost &host, uint32_t guestAddress, std::vector<uint8_t> &bytes);
+         [[nodiscard]] static bool readElfFromIopRam(const IopMemory &memory, uint32_t iopAddress, std::vector<uint8_t> &bytes);
+         [[nodiscard]] static bool validateElfRanges(std::span<const uint8_t> image);
++        [[nodiscard]] static uint32_t probeExecutableObject(IopMemory &memory, uint32_t imageAddress, uint32_t infoAddress);
+         [[nodiscard]] static IopImageLoadResult load(std::span<const uint8_t> image, IopMemory &memory);
+         // Lays out the (argc, argv) a module entry receives, as loadcore does: argv[0] is the module
+         // name, then each NUL-terminated string of the SIF argument block, then a NULL terminator.
+diff --git a/ps2xIOP/tests/iop_import_tests.cpp b/ps2xIOP/tests/iop_import_tests.cpp
+index 76f0c8c..54d9760 100644
+--- a/ps2xIOP/tests/iop_import_tests.cpp
++++ b/ps2xIOP/tests/iop_import_tests.cpp
+@@ -105,6 +105,74 @@ namespace
+         return false;
+     }
+ 
++    bool testLoadcoreProbeExecutableObject()
++    {
++        IopMemory memory;
++        IopImportRegistry imports(memory);
++        IopLoadcore loadcore(memory, imports);
++        constexpr uint32_t image = IopMemory::HeapBase;
++        constexpr uint32_t info = 0x20878u;
++        constexpr uint32_t canary = 0xA5A5A5A5u;
++        constexpr uint32_t headers[] = {
++            0x464C457Fu, 0x00010101u, 0u, 0u,
++            0x0008FF80u, 1u, 0x04u, 0x34u, 0u, 1u, 0x00200034u, 0x00280002u, 0u,
++            0x70000080u, 0x74u, 0u, 0u, 0x22u, 0u, 4u, 4u,
++            1u, 0xA0u, 0u, 0u, 0x40u, 0x50u, 7u, 16u,
++            0x30u, 0x08u, 0x8030u, 0x30u, 0x10u, 0x10u,
++        };
++        if (!expect(memory.allocate(0x100u, 16u, image) == image &&
++                        memory.writeRam(image, headers, sizeof(headers)),
++                    "could not set up the LOADCORE probe fixture"))
++            return false;
++
++        IopCpuState cpu{};
++        const auto probe = [&](uint32_t input, uint32_t output, uint32_t type)
++        {
++            cpu.gpr[4] = input;
++            cpu.gpr[5] = output;
++            return expect(loadcore.dispatchImport(22u, cpu), "loadcore:22 was not handled") &&
++                   expect(cpu.gpr[2] == type, "loadcore:22 returned the wrong executable type");
++        };
++        constexpr uint32_t expected[] = {4u, 0x08u, 0x8030u, 0u, 0x30u, 0x10u, 0x10u, 0x50u, 0x30u};
++        uint32_t actual[9]{};
++        memory.write32(info - 4u, canary);
++        memory.write32(info + sizeof(actual), canary);
++        if (!probe(0x80000000u | image, 0xA0000000u | info, 4u) ||
++            !expect(memory.readRam(info, actual, sizeof(actual)) && std::memcmp(actual, expected, sizeof(actual)) == 0,
++                    "loadcore:22 wrote incorrect FileInfo fields") ||
++            !expect(memory.read32(info - 4u) == canary && memory.read32(info + sizeof(actual)) == canary,
++                    "loadcore:22 wrote past FileInfo"))
++            return false;
++
++        memory.write16(image + 0x10u, 0xFF81u);
++        if (!probe(image, info, 4u))
++            return false;
++        memory.write16(image + 0x10u, 2u);
++        if (!probe(image, info, 3u) || !expect(memory.read32(info) == 3u, "loadcore:22 wrote the wrong ELF FileInfo type"))
++            return false;
++        memory.write16(image + 0x10u, 0xFF80u);
++        if (!expect(memory.zeroRam(info, sizeof(actual)), "could not reset the FileInfo fixture"))
++            return false;
++
++        constexpr uint32_t failure = 0xFFFFFFFFu;
++        const uint32_t ramEnd = IopMemory::RamSize - 4u;
++        memory.write32(ramEnd, canary);
++        if (!probe(0u, info, failure) || !probe(ramEnd, info, failure) ||
++            !probe(image, 0u, failure) || !probe(image, ramEnd, failure) ||
++            !expect(memory.read32(ramEnd) == canary, "loadcore:22 wrote a partial FileInfo"))
++            return false;
++
++        memory.write32(image + 0x38u, 0xFFFFFFF0u); // IOPMOD offset
++        if (!probe(image, info, failure))
++            return false;
++        memory.write32(image + 0x38u, 0x74u);
++        memory.write32(image + 0x58u, 0xE0u); // PT_LOAD extends past its RAM allocation.
++        constexpr uint32_t empty[9]{};
++        return probe(image, info, failure) &&
++               expect(memory.readRam(info, actual, sizeof(actual)) && std::memcmp(actual, empty, sizeof(actual)) == 0,
++                      "loadcore:22 modified FileInfo on failure");
++    }
++
+     bool testLoadcoreRebootLibraryMode()
+     {
+         IopMemory memory;
+@@ -1119,7 +1187,7 @@ namespace
+ int main()
+ {
+     if (!testCdvdIdleNormalCommandReady() || !testCdvdDiskTypeRegister() ||
+-        !testCdvdEmptySubcommandOutput() || !testLoadcoreRebootLibraryMode() ||
++        !testCdvdEmptySubcommandOutput() || !testLoadcoreRebootLibraryMode() || !testLoadcoreProbeExecutableObject() ||
+         !testCdvdSpecialControl() || !testCdvdReadClock() || !testCdvdMechaconVersion() || !testCdvdSearchFile() ||
+         !testTimrmanPeriodicCallback() || !testTimrmanPeriodCountsFromTheMatch() || !testSio2MemoryCard() ||
+         !testThreadReadsIopPrid() || !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
