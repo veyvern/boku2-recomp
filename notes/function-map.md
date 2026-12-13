@@ -103,3 +103,13 @@ submit 1,917 GIF packets by field 2200 and 1,954 by field 2240. The replay
 reported zero missing indirect targets before its cap, and the field 750
 RGBA, GS registers, and VRAM still matched. Local replay
 `coordinator-title-scene-four-seeds-20261213/run-async`.
+
+A longer replay captured the wooded path and its Start prompt, then reached
+the missing call `0x0012D71C → 0x00166560` around field 2300. The fifth
+seed `[0x00166560,0x00166628)` includes the stack restore in the return
+delay slot at `0x00166624`. At runner tick 4560, the five-entry replay
+had submitted 2,170 GIF packets versus 2,012 on the four-entry replay.
+RGBA, GS registers, and VRAM matched at captured fields 753, 2160, 2241,
+and 2251. Field 750 used different presentation sources. Local replay
+labels `coordinator-postfade-scanout-20261213` and
+`coordinator-postfade-fifth-20261213`.
