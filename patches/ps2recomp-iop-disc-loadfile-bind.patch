@@ -1,0 +1,79 @@
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -18,6 +18,7 @@
+     namespace
+     {
+         constexpr uint32_t kFileioSid = 0x80000001u;
++        constexpr uint32_t kLoadfileSid = 0x80000006u;
+         constexpr uint32_t kFileioCompletion = 0x80000011u;
+         constexpr uint32_t kIopHeapSid = 0x80000003u;
+         constexpr uint32_t kCdvdInitSid = 0x80000592u;
+@@ -487,14 +488,14 @@
+             // SifRpcRendPkt: keep the request packet and client pointers verbatim.
+             SifPacket reply{
+                 kRpcPacketSize, 0u, kRpcEnd, 0u, 0u, command[5], 0u, command[7], command[2]};
+-            const bool fileioBind = m_discSif && command[8] == kFileioSid;
++            const bool discFileBind = m_discSif && (command[8] == kFileioSid || command[8] == kLoadfileSid);
+             if (command[2] == kRpcBind &&
+-                (fileioBind || command[8] == kIopHeapSid || command[8] == kCdvdInitSid || command[8] == kCdvdScmdSid))
++                (discFileBind || command[8] == kIopHeapSid || command[8] == kCdvdInitSid || command[8] == kCdvdScmdSid))
+             {
+                 const auto server = m_servers.find(command[8]);
+                 if (server != m_servers.end() &&
+-                    (!fileioBind || (!server->second.coldBoot && server->second.serverData != 0u &&
+-                                    m_memory.ownsRamRange(server->second.serverData, 0x30u))))
++                    (!discFileBind || (!server->second.coldBoot && server->second.serverData != 0u &&
++                                      m_memory.ownsRamRange(server->second.serverData, 0x30u))))
+                 {
+                     reply[9] = server->second.serverData;
+                     reply[10] = server->second.buffer;
+diff --git a/ps2xIOP/tests/iop_emulator_tests.cpp b/ps2xIOP/tests/iop_emulator_tests.cpp
+--- a/ps2xIOP/tests/iop_emulator_tests.cpp
++++ b/ps2xIOP/tests/iop_emulator_tests.cpp
+@@ -141,7 +141,7 @@
+         };
+ 
+         init();
+-        const std::array<uint32_t, 16> bind{64u, 0u, 0x80000009u, 0u, 0u, 0x530u, 0u, 0x540u, 0x80000001u};
++        std::array<uint32_t, 16> bind{64u, 0u, 0x80000009u, 0u, 0u, 0x530u, 0u, 0x540u, 0x80000006u};
+         submit(bind);
+         if (eeWord(mailbox + 8u) != 0x80000008u || eeWord(mailbox + 36u) != 0u)
+             return false;
+@@ -149,7 +149,7 @@
+ 
+         IopCpuState cpu{};
+         cpu.gpr[4] = descriptor;
+-        cpu.gpr[5] = 0x80000001u;
++        cpu.gpr[5] = bind[8];
+         cpu.gpr[6] = 0x1180u;
+         cpu.gpr[7] = 0x1200u;
+         cpu.gpr[29] = 0x1300u;
+@@ -160,8 +160,17 @@
+             eeWord(mailbox + 44u) != 0u)
+             return false;
+         host.zeroGuest(mailbox, 64u);
++        bind[8] = 0x80000001u;
++        cpu.gpr[4] = descriptor + 0x40u;
++        cpu.gpr[5] = bind[8];
++        if (!rpc.dispatchSifCmdImport(17u, cpu))
++            return false;
++        submit(bind);
++        if (eeWord(mailbox + 36u) != descriptor + 0x40u || eeWord(mailbox + 40u) != 0x1200u)
++            return false;
++        host.zeroGuest(mailbox, 64u);
+         submit(std::array<uint32_t, 16>{64u, 0u, 0x8000000Au, 0u, 0u, 0x530u, 0u, 0x540u,
+-                                       0u, 0u, ack, 4u, 1u, descriptor});
++                                       0u, 0u, ack, 4u, 1u, descriptor + 0x40u});
+         const auto call = rpc.takeReadyDiscCall();
+         if (!call || call->serverFunction != 0x1180u)
+             return false;
+@@ -1394,7 +1403,7 @@
+ {
+     if (!testCdvdDma3())
+         return 1;
+-    if (!expect(fileioTransport(), "FILEIO must bind the registered server and deliver its worker result after RPC_END"))
++    if (!expect(fileioTransport(), "FILEIO and LOADFILE must bind their disc servers, with FILEIO results delivered after RPC_END"))
+         return 1;
+     if (!expect(fileioTransport(164u), "FILEIO read must deliver the exact 164-byte worker result after RPC_END"))
+         return 1;
