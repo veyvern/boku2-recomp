@@ -369,3 +369,18 @@ IOP tests passed.
 This change reduces one source of slowdown. Full-speed title progression and
 playable input remain open.
 Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-ee-precise-production-20261213`.
+
+### Verified opt-in SIF DMA tracing
+
+Apply [the SIF logging patch](../patches/ps2recomp-sif-dma-trace-opt-in.patch)
+after the SIF transport patches. Trace-enabled builds emit the verbose
+`sceSifSetDma` call and descriptor lines only when `PS2X_SIF_DMA_TRACE`
+is set. Leave it unset for normal play and performance measurements.
+
+In a serial A/B using the same native executable, the median title rate
+over guest fields 825–1177 rose from 12.95 to 22.05 VBlanks/s with tracing
+disabled. Median audio production rose from 10,364 to 17,640.5 stereo
+frames/s. The title capture and the common prefix of 1,187,840 frames
+of generated PCM matched byte for byte. The 48 kHz host stream still
+underruns below full guest speed.
+Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-sif-quiet-20261213`.
