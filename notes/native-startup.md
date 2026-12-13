@@ -185,3 +185,9 @@ The initial focused suite passed **15/15** and the new test failed on the reboot
 Apply [`ps2recomp-iop-disc-rpc.patch`](../patches/ps2recomp-iop-disc-rpc.patch) after the reboot patch. With a compatible disc provider registered, the runtime calls the original `sceCdSC(-9)` export, which returns the version from the module's IRX ID. The cold HLE fallback remains `0x0226`. With the fix, the Windows game received `{1, 0x219, 0x219, 0}`, woke semaphore `20`, and received `0x14` from GetDiskType. The focused suite passed **16/16**; the provider regression failed on the prior candidate.
 
 The packaged runner stops at FILEIO bind (SID `0x80000001`). A separate scratch probe allowed the bind and open RPC, but the caller still waited on semaphore `28`. That probe is not part of the patch and did not reach LOADFILE. Evidence: `disc-rpc-id3/provider-fileio-traced.stderr.log` under the SIF handoff scratch directory.
+
+### Reference path from FILEIO to the first loose module
+
+The scratch FILEIO trace distinguishes two waits: the disc open handler returned a result pointer and `RPC_END` woke semaphore `29`, but the outer caller still waited on semaphore `28` at EE `0x002151B8`. Neither the open result value nor the missing outer notification was verified in that run.
+
+The PS2 reference completed FILEIO's version query (`2420`), opened and read `cdrom0:\IOPCONF.CNF;1`, then opened and closed `cdrom0:\MODULES\SIO2MAN.IRX;1` to check the file. The subsequent LOADFILE service (SID `0x80000006`) reported version `2420` and loaded `SIO2MAN.IRX` with function `0`: a 512-byte request with zero argument bytes, and an 8-byte reply containing module ID `25` and start result `0`. The live IOP module list confirmed `sio2man` was resident. The native test should confirm successful registration; the reference module ID is evidence, not a fixed requirement. Evidence: `post-bootend-pass/first-loadfile-pass/trace.md` under the PCSX2 scratch root.
