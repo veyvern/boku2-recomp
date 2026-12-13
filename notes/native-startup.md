@@ -384,3 +384,20 @@ frames/s. The title capture and the common prefix of 1,187,840 frames
 of generated PCM matched byte for byte. The 48 kHz host stream still
 underruns below full guest speed.
 Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-sif-quiet-20261213`.
+
+### Verified queued GS FINISH
+
+Apply [the GS FINISH patch](../patches/ps2recomp-gs-queued-finish.patch)
+to the pinned runtime. The async CPU GS backend completes FINISH in command
+order and publishes the CSR bit after pending raster work completes.
+Synchronous backends complete the command before returning.
+
+On the Ryzen 7 7435HS Windows 11 host with CPU GS, OpenGL presentation and
+640×448 output, queueing FINISH raised median guest throughput from 22.65
+to 36.05 VBlanks/s in replay windows ending at fields 900–1250. Matching
+scanout fields 750–752 had identical registers, RGBA and VRAM. The GIF
+capture and 1,261,568 common stereo PCM frames also matched. Median PCM
+production rose from 18,111 to 28,869 stereo frames/s. Host audio still
+underruns at 48 kHz. Three GS and five IOP tests passed.
+
+Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-gs-finish-queue-20261213`.

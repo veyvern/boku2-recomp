@@ -1,12 +1,15 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/ps2_memory.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -29,13 +32,15 @@ constexpr uint64_t vertex(uint64_t x, uint64_t y)
 
 int main(int argc, char **argv)
 {
+    const bool asyncFinish = argc == 2 && std::string_view(argv[1]) == "--async-finish";
     std::vector<uint8_t> vram(4u * 1024u * 1024u);
+    GSRegisters regs{};
     GS gs;
     auto backend = std::make_unique<GSCpuBackend>();
     backend->SetRasterThreads(1);
-    backend->SetAsync(false);
+    backend->SetAsync(asyncFinish);
     gs.setRasterBackend(std::move(backend));
-    gs.init(vram.data(), static_cast<uint32_t>(vram.size()));
+    gs.init(vram.data(), static_cast<uint32_t>(vram.size()), asyncFinish ? &regs : nullptr);
 
     // Packed GIF tag with one A+D register descriptor. Both sprites are original
     // geometric test data and use CT32 at framebuffer base 0, width one page.
@@ -58,6 +63,21 @@ int main(int argc, char **argv)
     }};
     gs.processGIFPacket(reinterpret_cast<const uint8_t *>(packet.data()), sizeof(packet));
 
+    if (asyncFinish)
+    {
+        constexpr uint64_t finishBit = 0x2;
+        gs.writeRegister(GS_REG_FINISH, 0);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while ((regs.csr.load() & finishBit) == 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        if ((regs.csr.load() & finishBit) == 0)
+        {
+            std::cerr << "FINISH did not become visible\n";
+            return 1;
+        }
+
+    }
+
     std::array<unsigned char, kWidth * kHeight * 3> rgb{};
     size_t component = 0;
     for (uint32_t y = 0; y < kHeight; ++y)
@@ -78,7 +98,7 @@ int main(int argc, char **argv)
         }
     }
 
-    if (argc == 2)
+    if (argc == 2 && !asyncFinish)
     {
         const std::string_view option = argv[1];
 #ifdef _WIN32

@@ -1,0 +1,94 @@
+diff --git a/ps2xRuntime/include/runtime/gs/gs_backend.h b/ps2xRuntime/include/runtime/gs/gs_backend.h
+--- a/ps2xRuntime/include/runtime/gs/gs_backend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_backend.h
+@@ -3,4 +3,5 @@
+ #include "runtime/gs/gs_types.h"
+
++#include <atomic>
+ #include <cstdint>
+ #include <vector>
+@@ -32,3 +33,11 @@
+     virtual void SnapshotVram(std::vector<uint8_t> &out) const = 0;
+     virtual GSTransferSnapshot GetTransferSnapshot() const = 0;
++
++    virtual void Finish(std::atomic<uint64_t> *csr)
++    {
++        Flush();
++        Sync(GSSyncReason::Finish);
++        if (csr)
++            csr->fetch_or(0x2);
++    }
+ };
+diff --git a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
+--- a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
+@@ -58,4 +58,5 @@
+     void SnapshotVram(std::vector<uint8_t> &out) const override;
+     GSTransferSnapshot GetTransferSnapshot() const override;
++    void Finish(std::atomic<uint64_t> *csr) override;
+
+ private:
+@@ -72,4 +73,5 @@
+             WriteVram,
+             CaptureFrame,
++            Finish,
+         };
+         Kind kind = Kind::Submit;
+@@ -82,4 +84,5 @@
+         GSPresentationRequest display{};
+         std::vector<uint8_t> data;
++        std::atomic<uint64_t> *finishCsr = nullptr;
+     };
+
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -1502,11 +1502,9 @@
+     case GS_REG_FINISH:
+     {
++        auto *csr = m_privRegs ? &m_privRegs->csr : nullptr;
+         if (m_backend)
+-        {
+-            m_backend->Flush();
+-            m_backend->Sync(GSSyncReason::Finish);
+-        }
+-        if (m_privRegs)
+-            m_privRegs->csr.fetch_or(0x2);
++            m_backend->Finish(csr);
++        else if (csr)
++            csr->fetch_or(0x2);
+         break;
+     }
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -1701,4 +1701,9 @@
+         CaptureFrameNow(command.display);
+         break;
++    case Command::Kind::Finish:
++        SyncNow(GSSyncReason::Finish);
++        if (command.finishCsr)
++            command.finishCsr->fetch_or(0x2);
++        break;
+     }
+ }
+@@ -1790,4 +1795,19 @@
+     Command command;
+     command.kind = Command::Kind::TextureFlush;
++    Enqueue(std::move(command));
++}
++
++void GSCpuBackend::Finish(std::atomic<uint64_t> *csr)
++{
++    if (!m_async)
++    {
++        GSRasterBackend::Finish(csr);
++        return;
++    }
++
++    // Publish FINISH from the worker only after the preceding draws have completed.
++    Command command{};
++    command.kind = Command::Kind::Finish;
++    command.finishCsr = csr;
+     Enqueue(std::move(command));
+ }

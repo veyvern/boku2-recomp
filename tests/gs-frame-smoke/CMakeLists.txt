@@ -30,4 +30,5 @@ endif()
 
 enable_testing()
 add_test(NAME gs_synthetic_first_frame COMMAND gs_frame_smoke)
+add_test(NAME gs_async_finish_frame COMMAND gs_frame_smoke --async-finish)
 add_test(NAME gs_scanout_display_modes COMMAND gs_scanout_test)
