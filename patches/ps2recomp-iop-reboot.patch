@@ -1,0 +1,1375 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
+index da2bcbf281b1c62c9a725dd81811ef9af019459f..2359f6e5ef0fe1aed92931bd801575798832d0c7 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_host.h
++++ b/ps2xIOP/include/ps2x/iop/iop_host.h
+@@ -138,5 +138,8 @@ namespace ps2x::iop
+         }
+ 
+         virtual void log(LogLevel level, std::string_view message) = 0;
++        virtual void setSifSubFlags(uint32_t) {}
++        [[nodiscard]] virtual uint32_t readSifFlags(uint32_t) const { return 0u; }
++        virtual void clearSifMainFlags(uint32_t) {}
+     };
+ }
+diff --git a/ps2xIOP/include/ps2x/iop/iop_subsystem.h b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+index f499b23211612b6fb57488afe5d9cc2aac5f5a8b..8a8e32fe20b40443a5ac3a9f9247bf60acd1a493 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_subsystem.h
++++ b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+@@ -4,6 +4,8 @@
+ #include "ps2x/iop/iop_types.h"
+ 
+ #include <memory>
++#include <optional>
++#include <span>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -21,14 +23,14 @@ namespace ps2x::iop
+         IopSubsystem(IopSubsystem &&) noexcept;
+         IopSubsystem &operator=(IopSubsystem &&) noexcept;
+ 
+-        void reset();
++        void reset(bool keepDiscSif = false);
+ 
+         [[nodiscard]] ModuleLoadResult loadModule(std::string_view path, const void *arguments = nullptr, uint32_t argumentSize = 0);
+         [[nodiscard]] ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments = nullptr, uint32_t argumentSize = 0);
+         [[nodiscard]] bool stopModule(int32_t moduleId, int32_t *result = nullptr);
+         // Returns the id of the physical IRX whose image contains the IOP address, or -1.
+         [[nodiscard]] int32_t findModuleByAddress(uint32_t iopAddress) const noexcept;
+-        void runEeCycles(uint64_t eeCycles) noexcept;
++        bool runEeCycles(uint64_t eeCycles) noexcept;
+ 
+         [[nodiscard]] RpcAbi selectRpcAbi(const RpcAbiRequest &request) const;
+         [[nodiscard]] bool canBindRpc(uint32_t sid) const noexcept;
+@@ -36,6 +38,9 @@ namespace ps2x::iop
+         [[nodiscard]] uint32_t sifCommandAddress();
+         void enableColdBootServices();
+         void onSifTransfer(const SifTransfer &transfer);
++        [[nodiscard]] std::optional<std::string> takeRebootPilotRequest();
++        [[nodiscard]] static bool validateRebootPilotImage(std::span<const uint8_t> image);
++        [[nodiscard]] ModuleLoadResult startRebootPilotModule(std::span<const uint8_t> image);
+ 
+         // Physical IOP RAM access shared by the emulator, SIF DMA, and HLE services. Addresses are IOP addresses.
+         [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 2eb5dd750ef810fd62bb13b3baca05b2ef8a7849..705d947303c6f9c5f750ae87a1f5ca88d95b1e13 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -1,7 +1,9 @@
+ #include "iop_memory.h"
+ #include "../imports/iop_cdvd.h"
++#include "../services/iop_rpc.h"
+ 
+ #include <algorithm>
++#include <cstdio>
+ #include <cstring>
+ 
+ namespace ps2x::iop::detail
+@@ -259,6 +261,15 @@ namespace ps2x::iop::detail
+ 
+     uint32_t IopMemory::readHardware32(uint32_t address) const
+     {
++        if (m_sif && m_sif->usesDiscSif())
++        {
++            switch (address)
++            {
++            case 0x1D000010u: return m_sif->publishedCommandAddress();
++            case 0x1D000020u: return m_sif->readSifFlags(3u);
++            case 0x1D000030u: return m_sif->readSifFlags(4u);
++            }
++        }
+         if (IopSio2::contains(address))
+             return m_sio2.read32(address);
+         const auto value = m_hardware.find(address);
+@@ -279,6 +290,29 @@ namespace ps2x::iop::detail
+ 
+     void IopMemory::writeHardware32(uint32_t address, uint32_t value)
+     {
++        if (m_sif && m_sif->usesDiscSif())
++        {
++            switch (address)
++            {
++            case 0x1D000010u:
++                (void)m_sif->publishCommandAddress(value);
++                return;
++            case 0x1D000020u:
++                m_sif->clearSifMainFlags(value);
++                return;
++            case 0x1D000030u:
++                std::fprintf(stderr, "[sif-handoff] guest SMFLAG store=%08x MSFLAG=%08x SIF1 CHCR=%08x BCR=%08x CTRL=%08x\n",
++                             value, readHardware32(0x1D000020u), readHardware32(0x1F801538u),
++                             readHardware32(0x1F801534u), readHardware32(0x1D000040u));
++                m_sif->setSifSubFlags(value);
++                return;
++            case 0x1F801538u:
++                if (value == 0x41000300u)
++                    std::fprintf(stderr, "[sif-handoff] guest SIF1 arm CHCR=%08x BCR=%08x CTRL=%08x\n",
++                                 value, readHardware32(0x1F801534u), readHardware32(0x1D000040u));
++                break;
++            }
++        }
+         switch (address)
+         {
+         case 0x1F801070u:
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index 917cd19518197ce639f4a363fa02fb40d7718c45..a56bbea0e4f762e334a230998b36b8b4b922723a 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -149,6 +149,7 @@ namespace ps2x::iop::detail
+ 
+     private:
+         friend class IopCdvd;
++        friend class IopRpcBridge;
+ 
+         [[nodiscard]] uint8_t read8Slow(uint32_t address) const;
+         [[nodiscard]] uint16_t read16Slow(uint32_t address) const;
+@@ -177,5 +178,6 @@ namespace ps2x::iop::detail
+         mutable IopSio2 m_sio2;
+         // IRQINFO and the STD data port change state on read.
+         mutable IopSpu2 m_spu2;
++        class IopRpcBridge *m_sif = nullptr;
+     };
+ }
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index f2370eccf57914973849c967abd458f5dc4186e6..05865bf99e9d913edda3cc51e0de3566ed312537 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -21,6 +21,7 @@
+ #include <algorithm>
+ #include <functional>
+ #include <cctype>
++#include <cstdio>
+ #include <map>
+ #include <optional>
+ #include <span>
+@@ -40,6 +41,69 @@ namespace ps2x::iop::detail
+         constexpr uint32_t kCallStackCapacity = (kCallStackLimit - kCallStackBase) / kCallStackSize;
+         constexpr uint64_t kCdvdCompletionCycles = 128u;
+         constexpr uint64_t kSifDmaCompletionCycles = 128u;
++        constexpr uint32_t kSifInit = 0x10000u;
++        constexpr uint32_t kCmdInit = 0x20000u;
++        constexpr uint32_t kBootEnd = 0x40000u;
++
++        // Captured resident module IDs and order for IOPRP242.
++        constexpr struct { int id; const char *name; unsigned exports; } kRebootOrder[] = {
++            {7, "TIMEMANI", 1}, {8, "SYSCLIB", 2}, {10, "THREADMAN", 7},
++            {12, "IOMAN", 1}, {13, "MODLOAD", 1}, {14, "ROMDRV", 1}, {15, "STDIO", 1},
++            {16, "SIFMAN", 1}, {17, "SIFCMD", 1}, {19, "LOADFILE", 0},
++            {20, "CDVDMAN", 1}, {21, "CDVDFSV", 1}, {22, "FILEIO", 0}, {24, "EESYNC", 1},
++        };
++
++        // shortcut: this IOPRP has a zero-length RESET and starts its ROMDIR at zero.
++        std::span<const uint8_t> findRomMember(std::span<const uint8_t> archive, std::string_view member)
++        {
++            constexpr size_t entrySize = 16u;
++            const auto nameOf = [](const uint8_t *entry)
++            {
++                return std::string_view(reinterpret_cast<const char *>(entry),
++                                        std::find(entry, entry + 10u, uint8_t{0}) - entry);
++            };
++            const auto sizeOf = [](const uint8_t *entry) -> size_t
++            {
++                return uint32_t(entry[12]) | (uint32_t(entry[13]) << 8u) |
++                       (uint32_t(entry[14]) << 16u) | (uint32_t(entry[15]) << 24u);
++            };
++            if (archive.size() < 4u * entrySize || nameOf(archive.data()) != "RESET" ||
++                sizeOf(archive.data()) != 0u || nameOf(archive.data() + 16u) != "ROMDIR" ||
++                nameOf(archive.data() + 32u) != "EXTINFO")
++                return {};
++            const size_t directorySize = sizeOf(archive.data() + 16u);
++            const size_t extInfoSize = sizeOf(archive.data() + 32u);
++            if (directorySize < 4u * entrySize || directorySize % entrySize != 0u ||
++                directorySize > archive.size() || extInfoSize > archive.size() - directorySize)
++                return {};
++
++            size_t offset = 0u;
++            size_t extInfoUsed = 0u;
++            std::span<const uint8_t> found;
++            for (size_t pos = 0u; pos < directorySize; pos += entrySize)
++            {
++                const uint8_t *entry = archive.data() + pos;
++                if (pos + entrySize == directorySize)
++                    return std::all_of(entry, entry + entrySize, [](uint8_t byte) { return byte == 0u; }) &&
++                                   extInfoUsed == extInfoSize ? found : std::span<const uint8_t>{};
++                const auto name = nameOf(entry);
++                const size_t extra = size_t(entry[10]) | (size_t(entry[11]) << 8u);
++                const size_t size = sizeOf(entry);
++                if (name.empty() || extra > extInfoSize - extInfoUsed ||
++                    offset > archive.size() || size > archive.size() - offset)
++                    return {};
++                extInfoUsed += extra;
++                if (name == member)
++                {
++                    if (!found.empty() || size == 0u)
++                        return {};
++                    found = archive.subspan(offset, size);
++                }
++                const size_t end = offset + size;
++                offset = end + ((16u - end % 16u) % 16u);
++            }
++            return {};
++        }
+ 
+         uint32_t physicalAddress(uint32_t address)
+         {
+@@ -95,8 +159,11 @@ namespace ps2x::iop::detail
+             uint32_t function = 0u;
+             uint32_t gp = 0u;
+             uint32_t argument = 0u;
++            bool rebootWorker = false;
+         };
+ 
++        enum class RebootWorker { None, Pending, Failed };
++
+         explicit Impl(IopHost &hostRef)
+             : host(hostRef),
+               sysmem(host, memory),
+@@ -133,6 +200,10 @@ namespace ps2x::iop::detail
+             pendingDmaInterrupts.clear();
+             earliestDmaInterrupt = UINT64_MAX;
+             pendingGuestCallbacks.clear();
++            rebootWorker = RebootWorker::None;
++            entryProbe = {};
++            booting = false;
++            postBootCallbacks.clear();
+             nextModuleId = 1;
+             totalCycles = 0;
+             spu2Cycle = 0;
+@@ -259,6 +330,16 @@ namespace ps2x::iop::detail
+             Missing,
+         };
+ 
++        struct EntryProbe
++        {
++            bool active = false;
++            bool returned = false;
++            bool relocationsComplete = false;
++            uint32_t finalPc = 0;
++            uint32_t instructions = 0;
++            std::string failure;
++        } entryProbe;
++
+         ImportDisposition dispatchImport(const IopImportCall &call, CpuState &cpu)
+         {
+             const uint32_t a0 = cpu.gpr[4];
+@@ -285,8 +366,19 @@ namespace ps2x::iop::detail
+                 return ImportDisposition::Handled;
+             }
+ 
+-            if (iequals(call.library, "loadcore") && loadcore.dispatchImport(call.ordinal, cpu))
+-                return ImportDisposition::Handled;
++            if (iequals(call.library, "loadcore"))
++            {
++                if (call.ordinal == 20u && booting)
++                {
++                    const bool supported = a0 != 0u && (a0 & 3u) == 0u && memory.ownsRamRange(a0, 4u);
++                    if (supported)
++                        postBootCallbacks.push_back({a0 | (cpu.gpr[5] & 3u), cpu.gpr[28]});
++                    setV0(supported ? 1u : 0xFFFFFFFFu);
++                    return ImportDisposition::Handled;
++                }
++                if (loadcore.dispatchImport(call.ordinal, cpu))
++                    return ImportDisposition::Handled;
++            }
+ 
+             if (!kernel.inThread() && callDepth > 0u)
+                 waitOutsideThread(call.library, call.ordinal, cpu);
+@@ -365,9 +457,13 @@ namespace ps2x::iop::detail
+             }
+             if (iequals(call.library, "sifman"))
+             {
+-                return rpc.dispatchSifManImport(call.ordinal, cpu)
+-                           ? ImportDisposition::Handled
+-                           : ImportDisposition::Missing;
++                if (!rpc.usesDiscSif() || (call.ordinal != 29u && call.ordinal != 5u))
++                    return rpc.dispatchSifManImport(call.ordinal, cpu)
++                               ? ImportDisposition::Handled
++                               : ImportDisposition::Missing;
++                std::fprintf(stderr, "[sif-handoff] disc sifman:%u target=%08x MSFLAG=%08x\n",
++                             call.ordinal, imports.resolve(call.library, call.ordinal, call.version),
++                             memory.read32(0x1D000020u));
+             }
+             if (iequals(call.library, "vblank") && vblank.dispatchImport(call.ordinal, cpu, totalCycles))
+                 return ImportDisposition::Handled;
+@@ -401,7 +497,8 @@ namespace ps2x::iop::detail
+             std::ostringstream out;
+             out << "[IOP] unhandled import " << call.library << ':' << call.ordinal
+                 << " version=0x" << std::hex << call.version << " pc=0x" << cpu.pc;
+-            log(LogLevel::Warning, out.str());
++            if (!entryProbe.active)
++                log(LogLevel::Warning, out.str());
+             setV0(0);
+             return ImportDisposition::Missing;
+         }
+@@ -432,7 +529,16 @@ namespace ps2x::iop::detail
+             {
+                 if (const auto import = imports.decode(cpu.pc))
+                 {
++                    const uint32_t importPc = cpu.pc;
+                     const ImportDisposition disposition = dispatchImport(*import, cpu);
++                    if (entryProbe.active && disposition == ImportDisposition::Missing && entryProbe.failure.empty())
++                    {
++                        std::ostringstream detail;
++                        detail << "unhandled import " << import->library << ':' << import->ordinal
++                               << " v=" << std::hex << import->version << " pc=" << importPc
++                               << " ra=" << cpu.gpr[31] << " a0=" << cpu.gpr[4];
++                        entryProbe.failure = detail.str();
++                    }
+                     ++totalInstructions;
+                     ++totalCycles;
+                     if (disposition == ImportDisposition::JumpToGuest)
+@@ -459,10 +565,19 @@ namespace ps2x::iop::detail
+             {
+                 if (!step(cpu))
+                     break;
++                if (entryProbe.active && cpu.exception && entryProbe.failure.empty())
++                {
++                    std::ostringstream detail;
++                    detail << "CPU exception cause=" << std::hex << cpu.cop0[13] << " epc=" << cpu.cop0[14]
++                           << " badvaddr=" << cpu.cop0[8] << " vector=" << cpu.pc;
++                    entryProbe.failure = detail.str();
++                }
+                 if (!servicingDmaInterrupts && totalCycles >= earliestDmaInterrupt)
+                     servicePendingDmaInterrupts();
+                 if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
+                     servicePendingGuestCallbacks();
++                if (rebootWorker == RebootWorker::Failed)
++                    break;
+             }
+             activeCpu = previous;
+             return static_cast<uint32_t>(totalInstructions - start);
+@@ -474,7 +589,8 @@ namespace ps2x::iop::detail
+                               uint32_t a2,
+                               uint32_t a3,
+                               uint32_t gp,
+-                              uint32_t budget = kMaxCallInstructions)
++                              uint32_t budget = kMaxCallInstructions,
++                              bool probe = false)
+         {
+             struct CallDepthGuard
+             {
+@@ -508,10 +624,29 @@ namespace ps2x::iop::detail
+                 cpu.gpr[29] = kCallStackBase - 32u;
+             }
+             cpu.gpr[31] = kCallReturnSentinel;
+-            runCpu(cpu, budget);
++            const uint32_t count = runCpu(cpu, budget);
++            if (probe)
++            {
++                entryProbe.returned = cpu.pc == kCallReturnSentinel;
++                entryProbe.finalPc = cpu.pc;
++                entryProbe.instructions = count;
++            }
+             return cpu.gpr[2];
+         }
+ 
++        std::optional<uint32_t> runBootCallback(uint32_t address, uint32_t gp, uint32_t a0, uint32_t a1, uint32_t budget)
++        {
++            entryProbe = {};
++            entryProbe.active = true;
++            const uint32_t result = callFunction(address, a0, a1, 0u, 0u, gp, budget, true);
++            entryProbe.active = false;
++            const bool complete = entryProbe.returned && entryProbe.failure.empty();
++            std::fprintf(stderr, "[ordered-pilot] boot invocation=%08x returned=%u v0=%08x final-pc=%08x complete=%u %s\n",
++                         address, unsigned(entryProbe.returned), result, entryProbe.finalPc,
++                         unsigned(complete), entryProbe.failure.c_str());
++            return complete ? std::optional{result} : std::nullopt;
++        }
++
+         uint32_t executeGuestFunction(uint32_t address,
+                                       uint32_t a0,
+                                       uint32_t a1,
+@@ -588,7 +723,22 @@ namespace ps2x::iop::detail
+             {
+                 for (const ScheduledGuestCallback &callback : callbacks)
+                 {
+-                    if (callback.function != 0u)
++                    if (callback.rebootWorker)
++                    {
++                        const auto result = runBootCallback(callback.function, callback.gp, 0u, 0u, 100000u);
++                        const uint32_t smflag = memory.read32(0x1D000030u);
++                        // This export returns -1 on the retail image even when it sets CMDINIT.
++                        const bool complete = result.has_value() && (smflag & kCmdInit) != 0u &&
++                                              rpc.publishedCommandAddress() != 0u;
++                        rebootWorker = complete ? RebootWorker::None : RebootWorker::Failed;
++                        if (!complete)
++                        {
++                            std::fprintf(stderr, "[ordered-pilot] stop: SIFCMD worker failed SMFLAG=%08x\n", smflag);
++                            break;
++                        }
++                        std::fprintf(stderr, "[ordered-pilot] handoff ready SMFLAG=%08x\n", smflag);
++                    }
++                    else if (callback.function != 0u)
+                     {
+                         (void)callFunction(callback.function,
+                                            callback.argument,
+@@ -613,11 +763,13 @@ namespace ps2x::iop::detail
+             try
+             {
+                 const uint64_t target = totalCycles + cycles;
+-                while (totalCycles < target)
++                while (totalCycles < target && rebootWorker != RebootWorker::Failed)
+                 {
+                     advanceSpu2();
+                     servicePendingDmaInterrupts();
+                     servicePendingGuestCallbacks();
++                    if (rebootWorker == RebootWorker::Failed)
++                        break;
+                     timrman.serviceDue(totalCycles, *this);
+                     IopThread *next = kernel.beginNextReady(totalCycles);
+                     if (!next)
+@@ -642,6 +794,8 @@ namespace ps2x::iop::detail
+             }
+             catch (...)
+             {
++                if (rebootWorker == RebootWorker::Pending)
++                    rebootWorker = RebootWorker::Failed;
+                 // Runtime scheduling must never throw through EeScheduler::accountCycles().
+             }
+         }
+@@ -736,7 +890,8 @@ namespace ps2x::iop::detail
+             return {};
+         }
+ 
+-        ModuleLoadResult loadImage(std::string path, std::span<const uint8_t> image, const void *arguments, uint32_t argumentSize)
++        ModuleLoadResult loadImage(std::string path, std::span<const uint8_t> image, const void *arguments, uint32_t argumentSize,
++                                   bool probe = false)
+         {
+             ModuleLoadResult result{true, -1, -1};
+             const IopImageLoadResult loaded = IopModuleLoader::load(image, memory);
+@@ -750,6 +905,8 @@ namespace ps2x::iop::detail
+             }
+             if (!loaded.relocationsComplete)
+                 log(LogLevel::Warning, "[IOP] one or more IRX relocations were unsupported");
++            if (probe)
++                entryProbe.relocationsComplete = loaded.relocationsComplete;
+             imports.forgetDecodedStubs();
+ 
+             Module module;
+@@ -779,7 +936,7 @@ namespace ps2x::iop::detail
+             {
+                 argc = 0u;
+             }
+-            const uint32_t startResult = callFunction(module.entry, argc, args, 0u, 0u, module.gp);
++            const uint32_t startResult = callFunction(module.entry, argc, args, 0u, 0u, module.gp, kMaxCallInstructions, probe);
+             if (args)
+                 freeAllocation(args);
+             module.resident = startResult == 0u || startResult == 2u;
+@@ -869,11 +1026,19 @@ namespace ps2x::iop::detail
+         IopCpuCore cpuCore;
+         IopImportRegistry imports;
+         IopLoadcore loadcore;
++        bool booting = false;
++        struct PostBootCallback
++        {
++            uint32_t taggedAddress;
++            uint32_t gp;
++        };
++        std::vector<PostBootCallback> postBootCallbacks;
+         std::map<int, Module> modules;
+         std::map<int, uint64_t> pendingDmaInterrupts;
+         // Never later than the earliest entry above, so the per-instruction check can skip the map walk.
+         uint64_t earliestDmaInterrupt = UINT64_MAX;
+         std::multimap<uint64_t, ScheduledGuestCallback> pendingGuestCallbacks;
++        RebootWorker rebootWorker = RebootWorker::None;
+         uint32_t nextModuleId = 1;
+         uint64_t totalCycles = 0;
+         uint64_t spu2Cycle = 0;
+@@ -897,9 +1062,52 @@ namespace ps2x::iop::detail
+ 
+     IopEmulator::~IopEmulator() = default;
+ 
+-    void IopEmulator::reset()
++    void IopEmulator::reset(bool keepDiscSif)
+     {
+         m_impl->reset();
++        if (keepDiscSif)
++            m_impl->rpc.useDiscSif();
++    }
++
++    void IopEmulator::beginBoot()
++    {
++        m_impl->postBootCallbacks.clear();
++        m_impl->booting = true;
++    }
++
++    bool IopEmulator::finishBoot(bool success)
++    {
++        const auto callbacks = std::exchange(m_impl->postBootCallbacks, {});
++        m_impl->booting = false;
++        if (!success || callbacks.empty())
++            return success;
++        const auto next = m_impl->memory.allocate(sizeof(uint32_t), alignof(uint32_t));
++        if (next == 0u)
++        {
++            std::fprintf(stderr, "[ordered-pilot] stop: no IOP memory for post-boot callback argument\n");
++            return false;
++        }
++        for (uint32_t phase = 0u; phase < 4u; ++phase)
++        {
++            for (const auto &callback : callbacks)
++            {
++                if ((callback.taggedAddress & 3u) != phase)
++                    continue;
++                const auto address = callback.taggedAddress & ~3u;
++                // LOADCORE passes the tagged first callback until phase 3.
++                m_impl->memory.write32(next, phase == 3u ? callback.taggedAddress : callbacks.front().taggedAddress);
++                std::fprintf(stderr, "[ordered-pilot] post-boot callback=%08x phase=%u gp=%08x\n",
++                             address, phase, callback.gp);
++                if (m_impl->runBootCallback(address, callback.gp, next, 1u, kMaxCallInstructions) != 0u)
++                {
++                    std::fprintf(stderr, "[ordered-pilot] stop: post-boot callback %08x failed\n", address);
++                    (void)m_impl->memory.freeAllocation(next);
++                    return false;
++                }
++            }
++        }
++        (void)m_impl->memory.freeAllocation(next);
++        return true;
+     }
+ 
+     ModuleLoadResult IopEmulator::loadModule(std::string_view path, const void *arguments, uint32_t argumentSize)
+@@ -928,13 +1136,14 @@ namespace ps2x::iop::detail
+         return -1;
+     }
+ 
+-    void IopEmulator::runEeCycles(uint64_t eeCycles) noexcept
++    bool IopEmulator::runEeCycles(uint64_t eeCycles) noexcept
+     {
+         const uint64_t total = m_impl->eeCycleCarry + eeCycles;
+         const uint64_t iopCycles = total / 8u;
+         m_impl->eeCycleCarry = total % 8u;
+         if (iopCycles)
+             m_impl->runCycles(iopCycles);
++        return m_impl->rebootWorker != Impl::RebootWorker::Failed;
+     }
+ 
+     RpcResult IopEmulator::handleRpc(const RpcRequest &request)
+@@ -962,6 +1171,113 @@ namespace ps2x::iop::detail
+         m_impl->rpc.onSifTransfer(transfer, m_impl->cdvd);
+     }
+ 
++    std::optional<std::string> IopEmulator::takeRebootPilotRequest()
++    {
++        return m_impl->rpc.takeRebootPilotRequest();
++    }
++
++    bool IopEmulator::validateRebootPilotImage(std::span<const uint8_t> archive)
++    {
++        const auto timemani = findRomMember(archive, "TIMEMANI");
++        if (timemani.size() != 5813u || timemani.data() - archive.data() != 0x37900 ||
++            !IopModuleLoader::validateElfRanges(findRomMember(archive, "LOADCORE")) ||
++            !findRomMember(archive, "HEAPLIB").empty())
++            return false;
++        for (const auto &member : kRebootOrder)
++        {
++            if (!IopModuleLoader::validateElfRanges(findRomMember(archive, member.name)))
++            {
++                std::fprintf(stderr, "[ordered-pilot] invalid ROMDIR/IRX range: ref=%d %s\n", member.id, member.name);
++                return false;
++            }
++        }
++        return true;
++    }
++
++    ModuleLoadResult IopEmulator::startRebootPilotModule(std::span<const uint8_t> archive)
++    {
++        std::fprintf(stderr, "[ordered-pilot] ref=2 LOADCORE present; bootstrap exception, runtime HLE loadcore/allocator; entry not called\n");
++        std::fprintf(stderr, "[ordered-pilot] ref=9 HEAPLIB absent from ROMDIR; HLE only\n");
++        beginBoot();
++        m_impl->rpc.useDiscSif();
++        Impl::ScheduledGuestCallback initCmd{};
++        ModuleLoadResult result{};
++        for (const auto &member : kRebootOrder)
++        {
++            const auto image = findRomMember(archive, member.name);
++            if (image.empty())
++            {
++                std::fprintf(stderr, "[ordered-pilot] stop: ref=%d %s absent from ROMDIR\n", member.id, member.name);
++                result = {};
++                break;
++            }
++            auto &probe = m_impl->entryProbe;
++            probe = {};
++            probe.active = true;
++            result = m_impl->loadImage(member.name, image, nullptr, 0u, true);
++            probe.active = false;
++            if (result.moduleId <= 0)
++            {
++                std::fprintf(stderr, "[ordered-pilot] stop: ref=%d %s IRX load failed\n", member.id, member.name);
++                break;
++            }
++            const auto &module = m_impl->modules.at(result.moduleId);
++            std::ostringstream exports;
++            unsigned registered = 0;
++            for (uint32_t offset = 0; offset + 20u <= module.size; offset += 4u)
++            {
++                const uint32_t address = module.base + offset;
++                if (m_impl->memory.read32(address) != 0x41c00000u)
++                    continue;
++                const auto name = m_impl->memory.readString(address + 12u, 8u);
++                const auto version = m_impl->memory.read16(address + 8u);
++                if (m_impl->imports.findTable(name, version) != address)
++                    continue;
++                ++registered;
++                exports << ' ' << name << '@' << std::hex << version << '=' << address;
++                if (member.id == 17 && name == "sifcmd")
++                    initCmd = {m_impl->imports.resolve(name, 4u, version), module.gp, 0u};
++            }
++            const bool resident = probe.returned && module.resident;
++            std::fprintf(stderr, "[ordered-pilot] ref=%d %s offset=0x%zx size=%zu base=%08x entry=%08x "
++                                 "returned=%u v0=%d resident=%u registered=%u/%u%s instructions=%u final-pc=%08x\n",
++                         member.id, member.name, static_cast<size_t>(image.data() - archive.data()), image.size(),
++                         module.base, module.entry, unsigned(probe.returned), result.startResult, unsigned(resident),
++                         registered, member.exports, exports.str().c_str(), probe.instructions, probe.finalPc);
++            if (!probe.relocationsComplete || !resident || registered != member.exports || !probe.failure.empty())
++            {
++                const char *reason = !probe.relocationsComplete ? "incomplete relocations" :
++                                     !probe.failure.empty() ? probe.failure.c_str() :
++                                     !resident ? "entry did not return resident" : "reference export count mismatch";
++                std::fprintf(stderr, "[ordered-pilot] stop: %s: %s\n", member.name, reason);
++                if (member.id == 17)
++                    std::fprintf(stderr, "[sif-handoff] SIFCMD stopped pc=%08x MSFLAG=%08x CHCR=%08x BCR=%08x CTRL=%08x\n",
++                                 probe.finalPc, m_impl->memory.read32(0x1D000020u),
++                                 m_impl->memory.read32(0x1F801538u), m_impl->memory.read32(0x1F801534u),
++                                 m_impl->memory.read32(0x1D000040u));
++                result = {};
++                break;
++            }
++        }
++        if (!finishBoot(result.moduleId > 0))
++            return {};
++        const auto smflag = m_impl->memory.read32(0x1D000030u);
++        const auto mailbox = m_impl->memory.read32(0x1D000010u);
++        if ((smflag & (kSifInit | kCmdInit | kBootEnd)) != (kSifInit | kBootEnd) ||
++            mailbox == 0u || initCmd.function == 0u)
++        {
++            std::fprintf(stderr, "[ordered-pilot] stop: incomplete EESYNC handoff SMFLAG=%08x SUBADDR=%08x\n", smflag, mailbox);
++            return {};
++        }
++        // The BIOS ROM REBOOT worker calls this export after the EESYNC callback.
++        std::fprintf(stderr, "[sif-handoff] queued disc sifcmd:4 target=%08x gp=%08x BOOTEND SMFLAG=%08x SUBADDR=%08x\n",
++                     initCmd.function, initCmd.gp, smflag, mailbox);
++        initCmd.rebootWorker = true;
++        m_impl->pendingGuestCallbacks.emplace(m_impl->totalCycles + 1u, initCmd);
++        m_impl->rebootWorker = Impl::RebootWorker::Pending;
++        return result;
++    }
++
+     uint32_t IopEmulator::allocateMemory(uint32_t size, uint32_t alignment)
+     {
+         return m_impl->memory.allocate(size, alignment);
+diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
+index 1ecbf870fa5930983d49c2c8e2f5a89ca8b44031..0a5d45255eb18940e03aca75cdb468777d36e62a 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.h
++++ b/ps2xIOP/src/emulator/iop_emulator.h
+@@ -5,6 +5,8 @@
+ 
+ #include <cstdint>
+ #include <memory>
++#include <optional>
++#include <span>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -20,17 +22,22 @@ namespace ps2x::iop::detail
+         IopEmulator(const IopEmulator &) = delete;
+         IopEmulator &operator=(const IopEmulator &) = delete;
+ 
+-        void reset();
++        void reset(bool keepDiscSif = false);
++        void beginBoot();
++        bool finishBoot(bool success);
+         [[nodiscard]] ModuleLoadResult loadModule(std::string_view path, const void *arguments, uint32_t argumentSize);
+         [[nodiscard]] ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize);
+         [[nodiscard]] bool stopModule(int32_t moduleId, int32_t *result);
+         [[nodiscard]] int32_t findModuleByAddress(uint32_t address) const noexcept;
+-        void runEeCycles(uint64_t eeCycles) noexcept;
++        bool runEeCycles(uint64_t eeCycles) noexcept;
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);
+         [[nodiscard]] bool hasRpcServer(uint32_t sid) const noexcept;
+         [[nodiscard]] uint32_t sifCommandAddress();
+         void enableColdBootServices();
+         void onSifTransfer(const SifTransfer &transfer);
++        [[nodiscard]] std::optional<std::string> takeRebootPilotRequest();
++        [[nodiscard]] static bool validateRebootPilotImage(std::span<const uint8_t> image);
++        [[nodiscard]] ModuleLoadResult startRebootPilotModule(std::span<const uint8_t> image);
+ 
+         [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
+         [[nodiscard]] bool freeMemory(uint32_t address);
+diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.cpp b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
+index e079455abd9c053cd8d6ec453b90c6d9b5a0be0c..207a102ecac677878e2b6e71168f3bba8a349e92 100644
+--- a/ps2xIOP/src/emulator/services/iop_module_loader.cpp
++++ b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
+@@ -382,6 +382,26 @@ namespace ps2x::iop::detail
+                             iopAddress, bytes);
+     }
+ 
++    bool IopModuleLoader::validateElfRanges(std::span<const uint8_t> image)
++    {
++        Elf32Ehdr header{};
++        if (image.size() < sizeof(header))
++            return false;
++        std::memcpy(&header, image.data(), sizeof(header));
++        if (header.ehsize > image.size() ||
++            (header.phnum != 0u && header.phentsize < sizeof(Elf32Phdr)) ||
++            (header.shnum != 0u && header.shentsize < sizeof(Elf32Shdr)))
++            return false;
++        std::vector<uint8_t> bytes;
++        return readElfImage([image](uint32_t offset, void *destination, size_t size)
++                            {
++                                if (offset > image.size() || size > image.size() - offset)
++                                    return false;
++                                std::memcpy(destination, image.data() + offset, size);
++                                return true;
++                            }, 0u, bytes);
++    }
++
+     IopImageLoadResult IopModuleLoader::load(std::span<const uint8_t> image, IopMemory &memory)
+     {
+         IopImageLoadResult result;
+diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.h b/ps2xIOP/src/emulator/services/iop_module_loader.h
+index 3c6eadf71f298cfaf1b0ed705733bd37ba4f7e77..c709eb87b8613881ec766e30ba0b2617f51107bd 100644
+--- a/ps2xIOP/src/emulator/services/iop_module_loader.h
++++ b/ps2xIOP/src/emulator/services/iop_module_loader.h
+@@ -44,6 +44,7 @@ namespace ps2x::iop::detail
+         [[nodiscard]] static bool readWholeHostFile(IopHost &host, std::string_view guestPath, std::vector<uint8_t> &bytes);
+         [[nodiscard]] static bool readElfFromGuest(IopHost &host, uint32_t guestAddress, std::vector<uint8_t> &bytes);
+         [[nodiscard]] static bool readElfFromIopRam(const IopMemory &memory, uint32_t iopAddress, std::vector<uint8_t> &bytes);
++        [[nodiscard]] static bool validateElfRanges(std::span<const uint8_t> image);
+         [[nodiscard]] static IopImageLoadResult load(std::span<const uint8_t> image, IopMemory &memory);
+         // Lays out the (argc, argv) a module entry receives, as loadcore does: argv[0] is the module
+         // name, then each NUL-terminated string of the SIF argument block, then a NULL terminator.
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index 9f73eb12ee0335dab7fed7567c2643a4e605fbbc..935de07d1da1abc52cf6249c92087e9deb8e95e9 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -10,6 +10,7 @@
+ #include <array>
+ #include <cstring>
+ #include <limits>
++#include <utility>
+ #include <vector>
+ 
+ namespace ps2x::iop::detail
+@@ -24,6 +25,7 @@ namespace ps2x::iop::detail
+     IopRpcBridge::IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept
+         : m_host(host), m_memory(memory), m_kernel(kernel)
+     {
++        m_memory.m_sif = this;
+     }
+ 
+     void IopRpcBridge::reset()
+@@ -33,6 +35,8 @@ namespace ps2x::iop::detail
+         m_sifCommandAddress = 0u;
+         m_eeSifReceiveAddress = 0u;
+         m_sifInitialized = false;
++        m_discSif = false;
++        m_rebootPilotRequest.reset();
+     }
+ 
+     void IopRpcBridge::enableColdBootServices()
+@@ -159,6 +163,13 @@ namespace ps2x::iop::detail
+         case 8: // sceSifDmaStat
+             setV0(0xFFFFFFFFu);
+             return true;
++        case 24: // sceSifSetSMFlag
++            setSifSubFlags(cpu.gpr[4]);
++            setV0(0u);
++            return true;
++        case 27: // sceSifSetSubAddr
++            setV0(m_discSif && publishCommandAddress(cpu.gpr[4]) ? m_sifCommandAddress : 0u);
++            return true;
+         case 29: // sceSifCheckInit
+             setV0(m_sifInitialized ? 1u : 0u);
+             return true;
+@@ -376,11 +387,42 @@ namespace ps2x::iop::detail
+ 
+     uint32_t IopRpcBridge::sifCommandAddress()
+     {
+-        if (m_sifCommandAddress == 0u)
++        if (!m_discSif && m_sifCommandAddress == 0u)
+             m_sifCommandAddress = m_memory.allocate(128u, 16u);
+         return m_sifCommandAddress;
+     }
+ 
++    bool IopRpcBridge::publishCommandAddress(uint32_t address)
++    {
++        const uint32_t physical = IopMemory::physicalAddress(address);
++        if (address != 0u && (physical == 0u || (physical & 15u) != 0u || !m_memory.ownsRamRange(address, 128u)))
++            return false;
++        m_sifCommandAddress = physical;
++        if (physical != 0u)
++            std::fprintf(stderr, "[sif-handoff] published SUBADDR=%08x\n", physical);
++        return true;
++    }
++
++    uint32_t IopRpcBridge::readSifFlags(uint32_t reg) const
++    {
++        return m_host.readSifFlags(reg);
++    }
++
++    void IopRpcBridge::clearSifMainFlags(uint32_t mask)
++    {
++        m_host.clearSifMainFlags(mask);
++    }
++
++    void IopRpcBridge::setSifSubFlags(uint32_t mask)
++    {
++        m_host.setSifSubFlags(mask);
++    }
++
++    std::optional<std::string> IopRpcBridge::takeRebootPilotRequest()
++    {
++        return std::exchange(m_rebootPilotRequest, std::nullopt);
++    }
++
+     void IopRpcBridge::onSifTransfer(const SifTransfer &transfer, IopCdvd &cdvd)
+     {
+         constexpr uint32_t kInitCmd = 0x80000002u;
+@@ -389,16 +431,34 @@ namespace ps2x::iop::detail
+         constexpr uint32_t kRpcBind = 0x80000009u;
+         constexpr uint32_t kRpcCall = 0x8000000Au;
+         constexpr uint32_t kRpcPacketSize = 64u;
++        constexpr uint32_t kResetPacketSize = 0x68u;
+         if (transfer.kind != SifTransferKind::SetDma || transfer.phase != SifTransferPhase::AfterCopy ||
+             m_sifCommandAddress == 0u || IopMemory::physicalAddress(transfer.destinationAddress) != m_sifCommandAddress ||
+-            (transfer.size != 16u && transfer.size != 20u && transfer.size != kRpcPacketSize))
++            (transfer.size != 16u && transfer.size != 20u && transfer.size != kRpcPacketSize &&
++             transfer.size != kResetPacketSize))
+             return;
+ 
+-        std::array<uint32_t, kRpcPacketSize / sizeof(uint32_t)> command{};
++        std::array<uint32_t, kResetPacketSize / sizeof(uint32_t)> command{};
+         if (!m_memory.readRam(m_sifCommandAddress, command.data(), transfer.size) ||
+             (command[0] & 0xffu) != transfer.size)
+             return;
+ 
++        if (transfer.size == kResetPacketSize)
++        {
++            constexpr std::string_view kPrefix = "rom0:UDNL ";
++            constexpr std::string_view kArgument = R"(rom0:UDNL cdrom0:\MODULES\IOPRP242.IMG;1)";
++            static_assert(kArgument.size() == 0x28u && kArgument.size() <= kResetPacketSize - 24u);
++            const auto cold = m_servers.find(kCdvdScmdSid);
++            if (m_rebootPilotRequest || cold == m_servers.end() || !cold->second.coldBoot ||
++                command[0] != kResetPacketSize || command[1] != 0u || command[2] != 0x80000003u ||
++                command[3] != 0u || command[4] != kArgument.size() || command[5] != 0u)
++                return;
++            const std::string_view argument(reinterpret_cast<const char *>(command.data() + 6u), command[4]);
++            if (argument == kArgument)
++                m_rebootPilotRequest.emplace(argument.substr(kPrefix.size()));
++            return;
++        }
++
+         if (transfer.size == kRpcPacketSize && m_eeSifReceiveAddress != 0u)
+         {
+             // SifRpcRendPkt: keep the request packet and client pointers verbatim.
+@@ -482,9 +542,15 @@ namespace ps2x::iop::detail
+ 
+         if (command[3] == 0u && transfer.size == 20u)
+         {
++            if (m_discSif && ((readSifFlags(4u) & 0x20000u) == 0u ||
++                             m_eeSifReceiveAddress != 0u || command[0] != 20u || command[1] != 0u))
++                return;
+             uint32_t address = 0u;
+             m_eeSifReceiveAddress = m_host.normalizeGuestAddress(command[4], address) && (address & 15u) == 0u
+                                         ? address : 0u;
++            if (m_discSif && m_eeSifReceiveAddress != 0u)
++                std::fprintf(stderr, "[sif-handoff] accepted CID=%08x option=%u bytes=%u SUBADDR=%08x receiver=%08x\n",
++                             command[2], command[3], transfer.size, m_sifCommandAddress, m_eeSifReceiveAddress);
+         }
+         else if (command[3] == 1u && m_eeSifReceiveAddress != 0u)
+         {
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 9395605c7dfdef7c020bd47a4a753443f1633da9..e3f4faa6e1289e4724cbe9156d91f709465de47b 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -53,7 +53,15 @@ namespace ps2x::iop::detail
+         [[nodiscard]] bool dispatchSifCmdImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);
+         [[nodiscard]] uint32_t sifCommandAddress();
++        void useDiscSif() noexcept { m_discSif = true; }
++        [[nodiscard]] bool usesDiscSif() const noexcept { return m_discSif; }
++        [[nodiscard]] uint32_t publishedCommandAddress() const noexcept { return m_sifCommandAddress; }
++        [[nodiscard]] bool publishCommandAddress(uint32_t address);
++        [[nodiscard]] uint32_t readSifFlags(uint32_t reg) const;
++        void clearSifMainFlags(uint32_t mask);
++        void setSifSubFlags(uint32_t mask);
+         void onSifTransfer(const SifTransfer &transfer, IopCdvd &cdvd);
++        [[nodiscard]] std::optional<std::string> takeRebootPilotRequest();
+         void removeServersInRange(uint32_t base, uint32_t size);
+ 
+         [[nodiscard]] bool hasServer(uint32_t sid) const noexcept;
+@@ -87,5 +95,7 @@ namespace ps2x::iop::detail
+         uint32_t m_sifCommandAddress = 0u;
+         uint32_t m_eeSifReceiveAddress = 0u;
+         bool m_sifInitialized = false;
++        bool m_discSif = false;
++        std::optional<std::string> m_rebootPilotRequest;
+     };
+ }
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 4f75dfd22a4f01dfdfb08fee89fcb6ef9df889c6..45ea44bd3ead76e1229aa0c7825d2bb53e16e57a 100644
+--- a/ps2xIOP/src/iop_subsystem.cpp
++++ b/ps2xIOP/src/iop_subsystem.cpp
+@@ -97,7 +97,7 @@ namespace ps2x::iop
+     IopSubsystem::IopSubsystem(IopSubsystem &&) noexcept = default;
+     IopSubsystem &IopSubsystem::operator=(IopSubsystem &&) noexcept = default;
+ 
+-    void IopSubsystem::reset()
++    void IopSubsystem::reset(bool keepDiscSif)
+     {
+         m_impl->moduleManager.reset();
+         m_impl->loadOutcomes.clear();
+@@ -109,7 +109,7 @@ namespace ps2x::iop
+                 service->reset();
+             }
+         }
+-        m_impl->emulator.reset();
++        m_impl->emulator.reset(keepDiscSif);
+         m_impl->refreshServiceModuleKeys();
+         m_impl->rebuildRoutes();
+     }
+@@ -169,9 +169,9 @@ namespace ps2x::iop
+         return m_impl->emulator.findModuleByAddress(iopAddress);
+     }
+ 
+-    void IopSubsystem::runEeCycles(uint64_t eeCycles) noexcept
++    bool IopSubsystem::runEeCycles(uint64_t eeCycles) noexcept
+     {
+-        m_impl->emulator.runEeCycles(eeCycles);
++        return m_impl->emulator.runEeCycles(eeCycles);
+     }
+ 
+     RpcAbi IopSubsystem::selectRpcAbi(const RpcAbiRequest &request) const
+@@ -234,6 +234,21 @@ namespace ps2x::iop
+         m_impl->emulator.onSifTransfer(transfer);
+     }
+ 
++    std::optional<std::string> IopSubsystem::takeRebootPilotRequest()
++    {
++        return m_impl->emulator.takeRebootPilotRequest();
++    }
++
++    bool IopSubsystem::validateRebootPilotImage(std::span<const uint8_t> image)
++    {
++        return detail::IopEmulator::validateRebootPilotImage(image);
++    }
++
++    ModuleLoadResult IopSubsystem::startRebootPilotModule(std::span<const uint8_t> image)
++    {
++        return m_impl->emulator.startRebootPilotModule(image);
++    }
++
+     uint32_t IopSubsystem::allocateMemory(uint32_t size, uint32_t alignment)
+     {
+         return m_impl->emulator.allocateMemory(size, alignment);
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+index b1a5b40095f5df7d0c796fcb5605be1bc50ea5a2..c8e6bb73884cc6ef550dad964bd97090b38581bb 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+@@ -81,6 +81,7 @@ namespace ps2_stubs
+         uint32_t g_sifSetRegLogCount = 0u;
+ 
+         constexpr uint32_t kSifRegIopCmdAddress = 0x2u;
++        constexpr uint32_t kSifRegMainFlags = 0x3u;
+         constexpr uint32_t kSifRegBootStatus = 0x4u;
+         constexpr uint32_t kSifRegMainAddr = 0x80000000u;
+         constexpr uint32_t kSifRegSubAddr = 0x80000001u;
+@@ -227,6 +228,44 @@ namespace ps2_stubs
+         seedDefaultSifRegsLocked();
+     }
+ 
++    uint32_t clearIopRebootSifFlags()
++    {
++        std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
++        constexpr uint32_t kIopRebootReadyFlags = 0x00070000u; // SIFINIT, CMDINIT, BOOTEND
++        return g_sifRegs[kSifRegBootStatus] &= ~kIopRebootReadyFlags;
++    }
++
++    void setIopSifSubFlags(uint32_t mask)
++    {
++        std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
++        auto &flags = g_sifRegs[kSifRegBootStatus];
++        PS2_IF_AGRESSIVE_LOGS({
++            std::fprintf(stderr, "[SIF IOP SMFLAG] before=%08x mask=%08x after=%08x\n", flags, mask, flags | mask);
++        });
++        flags |= mask;
++    }
++
++    uint32_t readSifFlags(uint32_t reg)
++    {
++        std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
++        const auto flags = g_sifRegs.find(reg);
++        return flags == g_sifRegs.end() ? 0u : flags->second;
++    }
++
++    void clearSifMainFlags(uint32_t mask)
++    {
++        std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
++        g_sifRegs[kSifRegMainFlags] &= ~mask;
++    }
++
++    void initializeEeSifBootstrap()
++    {
++        std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
++        // The BIOS EE SIF bootstrap (0x800062f4) sets MSFLAG before any title IOP reset.
++        g_sifRegs[kSifRegMainFlags] |= 0x10000u;
++        std::fprintf(stderr, "[sif-handoff] EE bootstrap MSFLAG=%08x\n", g_sifRegs[kSifRegMainFlags]);
++    }
++
+     bool dispatchSifCommand(uint8_t *rdram,
+                             PS2Runtime *runtime,
+                             uint32_t commandId,
+@@ -787,7 +826,12 @@ namespace ps2_stubs
+             {
+                 prev = it->second;
+             }
+-            g_sifRegs[reg] = value;
++            if (reg == kSifRegBootStatus)
++                g_sifRegs[reg] = prev & ~value;
++            else if (reg == kSifRegMainFlags)
++                g_sifRegs[reg] = prev | value;
++            else
++                g_sifRegs[reg] = value;
+             shouldLog = shouldTraceSifReg(reg) && g_sifSetRegLogCount < 128u;
+             if (shouldLog)
+             {
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.h b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.h
+index e1efb2ec15531398bfb735ba09f8b4e405745916..60cd5571788cab10d32a7c55d560ab8af56996de 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.h
+@@ -4,6 +4,10 @@
+ 
+ namespace ps2_stubs
+ {
++    void setIopSifSubFlags(uint32_t mask);
++    uint32_t readSifFlags(uint32_t reg);
++    void clearSifMainFlags(uint32_t mask);
++    void initializeEeSifBootstrap();
+     bool dispatchSifCommand(uint8_t *rdram, PS2Runtime *runtime, uint32_t commandId, const void *packet, size_t packetSize) noexcept;
+     void sceSifCmdIntrHdlr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+     void sceSifLoadModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+diff --git a/ps2xRuntime/src/lib/iop_reboot_pilot.h b/ps2xRuntime/src/lib/iop_reboot_pilot.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d9e286e8a8373b39e5aa7dbfd7c19b4107a6205f
+--- /dev/null
++++ b/ps2xRuntime/src/lib/iop_reboot_pilot.h
+@@ -0,0 +1,103 @@
++#pragma once
++
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <span>
++#include <string_view>
++#include <vector>
++
++namespace iop_reboot_pilot
++{
++    inline uint32_t le32(const uint8_t *p)
++    {
++        return uint32_t(p[0]) | (uint32_t(p[1]) << 8u) | (uint32_t(p[2]) << 16u) | (uint32_t(p[3]) << 24u);
++    }
++
++    // shortcut: the pinned DVD has a primary descriptor at sector 16 and single-extent files.
++    inline std::vector<uint8_t> readMountedImage(const std::filesystem::path &isoPath, std::string_view path)
++    {
++        constexpr uint64_t sector = 2048u;
++        constexpr std::string_view prefix = "cdrom0:\\";
++        if (!path.starts_with(prefix))
++            return {};
++        path.remove_prefix(prefix.size());
++
++        std::ifstream iso(isoPath, std::ios::binary | std::ios::ate);
++        const auto end = static_cast<std::streamoff>(iso.tellg());
++        if (end < static_cast<std::streamoff>(17u * sector))
++            return {};
++        uint64_t limit = static_cast<uint64_t>(end);
++        const auto read = [&](uint64_t offset, std::span<uint8_t> out)
++        {
++            return offset <= limit && out.size() <= limit - offset &&
++                   iso.seekg(static_cast<std::streamoff>(offset)).read(
++                       reinterpret_cast<char *>(out.data()), static_cast<std::streamsize>(out.size()));
++        };
++        std::array<uint8_t, sector> pvd{};
++        constexpr uint8_t signature[]{1u, 'C', 'D', '0', '0', '1', 1u};
++        if (!read(16u * sector, pvd) || std::memcmp(pvd.data(), signature, sizeof(signature)) != 0 ||
++            pvd[128] != 0u || pvd[129] != 8u || pvd[130] != 8u || pvd[131] != 0u)
++            return {};
++        const uint64_t volumeBytes = uint64_t(le32(pvd.data() + 80u)) * sector;
++        if (volumeBytes < 17u * sector || volumeBytes > limit)
++            return {};
++        limit = volumeBytes;
++
++        const uint8_t *record = pvd.data() + 156u;
++        if (record[0] < 34u)
++            return {};
++        std::vector<uint8_t> directory;
++        for (;;)
++        {
++            const size_t separator = path.find('\\');
++            const auto component = path.substr(0, separator);
++            const uint32_t dirBytes = le32(record + 10u);
++            const uint64_t dirOffset = uint64_t(le32(record + 2u)) * sector;
++            if (component.empty() || record[1] != 0u || (record[25] & 0x82u) != 2u ||
++                dirBytes == 0u || dirBytes > 1024u * 1024u)
++                return {};
++            directory.resize(dirBytes);
++            if (!read(dirOffset, directory))
++                return {};
++
++            record = nullptr;
++            for (size_t pos = 0u; pos < directory.size();)
++            {
++                const uint8_t *entry = directory.data() + pos;
++                const size_t length = entry[0];
++                const size_t sectorLeft = sector - pos % sector;
++                if (length == 0u)
++                {
++                    pos += sectorLeft;
++                    continue;
++                }
++                if (length < 34u || length > sectorLeft || length > directory.size() - pos ||
++                    entry[32] > length - 33u)
++                    return {};
++                if (std::string_view(reinterpret_cast<const char *>(entry + 33u), entry[32]) == component)
++                {
++                    if (record)
++                        return {};
++                    record = entry;
++                }
++                pos += length;
++            }
++            if (!record)
++                return {};
++            if (separator == std::string_view::npos)
++                break;
++            path.remove_prefix(separator + 1u);
++        }
++        const uint32_t size = le32(record + 10u);
++        if (record[1] != 0u || (record[25] & 0x82u) != 0u || size == 0u || size > 2u * 1024u * 1024u)
++            return {};
++        std::vector<uint8_t> image(size);
++        if (!read(uint64_t(le32(record + 2u)) * sector, image))
++            return {};
++        return image;
++    }
++
++}
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index 113b1b291f861c46e86e420cd955acf4b21c3812..6a8c2077f186489c79ec6bb93a124bff3f023b83 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -522,6 +522,21 @@ bool PS2IopHostAdapter::sendSifCommand(uint32_t commandId,
+                                          packetSize);
+ }
+ 
++void PS2IopHostAdapter::setSifSubFlags(uint32_t mask)
++{
++    ps2_stubs::setIopSifSubFlags(mask);
++}
++
++uint32_t PS2IopHostAdapter::readSifFlags(uint32_t reg) const
++{
++    return ps2_stubs::readSifFlags(reg);
++}
++
++void PS2IopHostAdapter::clearSifMainFlags(uint32_t mask)
++{
++    ps2_stubs::clearSifMainFlags(mask);
++}
++
+ void PS2IopHostAdapter::log(ps2x::iop::LogLevel level, std::string_view message)
+ {
+     const char *prefix = "[ps2xIOP]";
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
+index ebe81e73a856f4ed45e44a32dbeca5dfab0ead7c..3399d9a967715f72253499a0a49be34530a26d42 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.h
++++ b/ps2xRuntime/src/lib/ps2_iop_host.h
+@@ -85,6 +85,9 @@ public:
+                              uint32_t a3,
+                              uint32_t *resultAddress) override;
+     bool sendSifCommand(uint32_t commandId, const void *packet, size_t packetSize) override;
++    void setSifSubFlags(uint32_t mask) override;
++    uint32_t readSifFlags(uint32_t reg) const override;
++    void clearSifMainFlags(uint32_t mask) override;
+ 
+     void log(ps2x::iop::LogLevel level, std::string_view message) override;
+ 
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index b35430d86741b6d6904f21c4d321bc9a7d1bbe89..4e4db19ac8da57e4230365fe5ca6a39cce5b4898 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -12,8 +12,10 @@
+ #include "Kernel/Stubs/Audio.h"
+ #include "Kernel/Stubs/GS.h"
+ #include "Kernel/Stubs/MPEG.h"
++#include "Kernel/Stubs/SIF.h"
+ #include "ps2_host_backend.h"
+ #include "ps2_iop_host.h"
++#include "iop_reboot_pilot.h"
+ #include "ps2_audio_stream.h"
+ #include "ps2x/iop/iop_subsystem.h"
+ 
+@@ -35,6 +37,8 @@
+ namespace ps2_stubs
+ {
+     void resetSifState();
++    void initializeEeSifBootstrap();
++    uint32_t clearIopRebootSifFlags();
+ }
+ 
+ #define ELF_MAGIC 0x464C457F // "\x7FELF" in little endian
+@@ -692,7 +696,49 @@ void PS2Runtime::notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransf
+ 
+ void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
+ {
+-    m_iopSubsystem->runEeCycles(eeCycles);
++    const auto abortReboot = [this]
++    {
++        const auto flags = ps2_stubs::clearIopRebootSifFlags();
++        // Stay in disc mode after unloading the failed boot so no HLE mailbox is allocated.
++        m_iopSubsystem->reset(true);
++        const auto state = iopDebugSnapshot();
++        std::fprintf(stderr, "[reboot-pilot] aborted SMFLAG=%08x SUBADDR=%08x modules=%u servers=%u\n",
++                     flags, m_iopSubsystem->sifCommandAddress(), state.emulatorLoadedModules, state.emulatorRpcServers);
++    };
++    if (const auto path = m_iopSubsystem->takeRebootPilotRequest())
++    {
++        bool accepted = false;
++        try
++        {
++            const auto archive = iop_reboot_pilot::readMountedImage(getIoPaths().cdImage, *path);
++            if (!m_iopSubsystem->validateRebootPilotImage(archive))
++            {
++                std::fprintf(stderr, "[reboot-pilot] rejected mounted ROMDIR/IRX: %s\n", path->c_str());
++                return;
++            }
++            const auto before = iopDebugSnapshot().emulatorRpcServers;
++            accepted = true;
++            const auto bootStatus = ps2_stubs::clearIopRebootSifFlags();
++            m_iopSubsystem->reset(true);
++            std::fprintf(stderr, "[reboot-pilot] lifecycle reset cold servers=%u->%u SMFLAG=%08x path=%s\n",
++                         before, iopDebugSnapshot().emulatorRpcServers, bootStatus, path->c_str());
++            if (m_iopSubsystem->startRebootPilotModule(archive).moduleId > 0)
++                return;
++        }
++        catch (const std::exception &e)
++        {
++            std::fprintf(stderr, "[reboot-pilot] %s\n", e.what());
++        }
++        catch (...)
++        {
++            std::fprintf(stderr, "[reboot-pilot] unexpected boot failure\n");
++        }
++        if (accepted)
++            abortReboot();
++        return;
++    }
++    if (!m_iopSubsystem->runEeCycles(eeCycles))
++        abortReboot();
+ }
+ 
+ void PS2Runtime::resetIop()
+@@ -2465,6 +2511,7 @@ void PS2Runtime::run()
+ {
+     m_stopRequested.store(false, std::memory_order_relaxed);
+     ps2_stubs::resetSifState();
++    ps2_stubs::initializeEeSifBootstrap();
+     resetIop();
+     enableColdBootIopServices();
+     ps2_stubs::resetAudioStubState();
+diff --git a/ps2xTest/src/ps2_sif_dma_tests.cpp b/ps2xTest/src/ps2_sif_dma_tests.cpp
+index 494f434fee427aa08298bf2ee744c1ec6a5c2717..9c2bc459faa80c02795321d666fec94e2913aa01 100644
+--- a/ps2xTest/src/ps2_sif_dma_tests.cpp
++++ b/ps2xTest/src/ps2_sif_dma_tests.cpp
+@@ -624,6 +624,86 @@ void register_ps2_sif_dma_tests()
+             checkUnsupported(rebootCommand, freshMmode, freshMmode[1]);
+         });
+ 
++        tc.Run("IOP reboot preserves cold state when the mounted image is missing", [](TestCase &t)
++        {
++            TestEnv env;
++            constexpr uint32_t kSource = 0x21000u, kDesc = 0x22000u, kMarker = 0x2000u;
++            constexpr uint32_t kBootEnd = 0x00040000u;
++            const auto serverCount = [&] { return env.runtime.iopDebugSnapshot().emulatorRpcServers; };
++            const auto reg = [&](uint32_t id)
++            {
++                setRegU32(env.ctx, 4, id);
++                ps2_stubs::sceSifGetReg(env.rdram.data(), &env.ctx, &env.runtime);
++                return ::getRegU32(&env.ctx, 2);
++            };
++            const auto marker = [&]
++            {
++                uint32_t value = 0xFFFFFFFFu;
++                (void)env.runtime.readIopMemory(kMarker, &value, sizeof(value));
++                return value;
++            };
++            env.runtime.enableColdBootIopServices();
++            constexpr uint32_t kOriginal = 0xCAFE1234u;
++            t.IsTrue(env.runtime.writeIopMemory(kMarker, &kOriginal, sizeof(kOriginal)), "seed cold RAM");
++            t.Equals(serverCount(), 3u, "cold providers are active");
++            const uint32_t mailbox = reg(2u);
++            const uint32_t coldFlags = reg(4u);
++            t.IsTrue(mailbox != 0u, "SIF command mailbox is active");
++
++            std::array<uint32_t, 26> packet{0x68u, 0u, 0x80000003u, 0u, 0x28u, 0u};
++            constexpr char args[] = R"(rom0:UDNL cdrom0:\MODULES\IOPRP242.IMG;1)";
++            std::memcpy(packet.data() + 6u, args, sizeof(args) - 1u);
++            const auto send = [&](auto &words, uint32_t destination, int32_t size)
++            {
++                std::memcpy(env.rdram.data() + kSource, words.data(), sizeof(words));
++                const Ps2SifDmaTransfer desc{kSource, destination, size, 0x44};
++                std::memcpy(env.rdram.data() + kDesc, &desc, sizeof(desc));
++                setRegU32(env.ctx, 4, kDesc);
++                setRegU32(env.ctx, 5, 1u);
++                ps2_stubs::sceSifSetDma(env.rdram.data(), &env.ctx, &env.runtime);
++                t.IsTrue(getRegS32(env.ctx, 2) > 0, "DMA submits");
++            };
++            const auto unchanged = [&]
++            {
++                env.runtime.eeScheduler().accountCycles(8u);
++                t.Equals(serverCount(), 3u, "invalid packet leaves cold providers active");
++                t.Equals(marker(), kOriginal, "invalid packet leaves cold RAM intact");
++                t.Equals(reg(4u), coldFlags, "invalid packet leaves SIF flags intact");
++            };
++            auto bad = packet;
++            bad[4] = 81u;
++            send(bad, mailbox, 0x68);
++            unchanged();
++            bad = packet;
++            bad[5] = 1u;
++            send(bad, mailbox, 0x68);
++            unchanged();
++            send(packet, mailbox + 0x100u, 0x68);
++            unchanged();
++            send(packet, mailbox, 0x67);
++            unchanged();
++            t.IsTrue(env.runtime.writeIopMemory(mailbox, packet.data(), sizeof(packet)), "seed unread mailbox packet");
++            PS2IopTransport::notifyTransfer(&env.runtime, env.rdram.data(),
++                                          {ps2x::iop::SifTransferKind::SetDma, ps2x::iop::SifTransferPhase::BeforeCopy,
++                                           kSource, mailbox, 0x68u});
++            unchanged();
++
++            send(packet, mailbox, 0x68);
++            t.Equals(serverCount(), 3u, "bridge callback only queues the reset");
++            t.IsTrue(env.runtime.zeroIopMemory(mailbox, sizeof(packet)), "clear mailbox before consuming owned request");
++            const auto originalPaths = PS2Runtime::getIoPaths();
++            auto paths = originalPaths;
++            paths.cdImage.clear();
++            PS2Runtime::setIoPaths(paths);
++            env.runtime.eeScheduler().accountCycles(8u);
++            PS2Runtime::setIoPaths(originalPaths);
++            t.Equals(serverCount(), 3u, "missing image leaves cold providers active");
++            t.Equals(marker(), kOriginal, "missing image leaves cold RAM intact");
++            t.Equals(reg(2u), mailbox, "missing image leaves the cold SIF mailbox intact");
++            t.Equals(reg(4u), coldFlags, "missing image leaves cold SIF flags intact");
++            t.Equals(reg(4u) & kBootEnd, 0u, "missing image never publishes BOOTEND");
++        });
++
+         tc.Run("sceSifExitCmd restores default boot-ready SIF registers", [](TestCase &t)
+         {
+             TestEnv env;

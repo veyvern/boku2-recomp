@@ -154,6 +154,8 @@ The same review extended the healthy native run past the first init packet. It t
 
 The archived native trace shows that the bind succeeded: the client used the disc server descriptor `0x00046850` and request buffer `0x00047850` when it sent the 64-byte CALL. The corresponding bridge source answers BIND from the registered server table, but its raw CALL branch handles only cold-boot providers and returns before dispatch for the disc server. That branch is inferred from the source; the log does not trace the return itself. [PS2SDK's RPC implementation](https://github.com/ps2dev/ps2sdk/blob/f59ffda0353e847c113978693cf4bce13bf6c22b/iop/system/sifcmd/src/sifrpc.c) queues the call by its registered descriptor, invokes the guest handler, and sends the result with `RPC_END` for `rmode=1`. Native acceptance is the real disc handler running, its reference-matching payload arriving, and the main thread resuming.
 
+The source review identified a safe execution boundary for this call: capture the command and its already-transferred input after DMA, then execute at an IOP cycle boundary using the existing guest executor and the registration's GP and priority. Match the live descriptor and its request buffer, and guard the drain against reentry during guest waits. The existing SID-based host wrapper is not a wire completion path. For the verified synchronous call, copy any non-null guest result to EE before issuing a fresh SIF0 completion that echoes the client and request identity. A focused test should verify that the handler does not run inside `SetDma`, then observes one execution, `{1, 0x219, 0x219, 0}` before `RPC_END`, and semaphore `20` waking the main thread. This is a design checkpoint; the deferred call and completion remain untested.
+
 ### Reference calls after BOOTEND
 
 A PCSX2 replay of the reference checkpoint naturally reached the wait-loop fall-through at `0x0022FAC8`. The title cleared EE word `0x00288FD8`, rebuilt SIFCMD/RPC, and sent command `0x80000002` with option `0` (20 bytes) and option `1` (16 bytes). It then attempted the Heap bind twice (SID `0x80000003`, command `0x80000009`, 64-byte packet).
@@ -164,6 +166,10 @@ The next two completed calls were disc `CDVDFSV` Init (SID `0x80000592`, functio
 
 Local evidence: `post-bootend-pass/trace.md` and `post-bootend-pass/disc-rpc-replay/` under the PCSX2 scratch root.
 
-### Resume checkpoint
+### Verified reboot patch
 
-Work paused during reboot failure handling. The in-progress source, build scripts, and logs are in `reboot-pilot/sif-handoff-id3/fail-closed/` under `%LOCALAPPDATA%\Temp\opencode\ps2-native-id3-a25c97a`. Its focused log reports 14/14, but the hardened failure paths and clean patch were not signed off. Resume by reviewing that scratch work and rerunning the missing-image and late-boot-failure checks before packaging; keep the previously verified native handoff as the positive control. Then verify the real disc `CDVDFSV` CALL and completion. No production reboot patch or rendered title menu was verified at this checkpoint.
+Apply [`ps2recomp-iop-reboot.patch`](../patches/ps2recomp-iop-reboot.patch) after the nine prerequisite patches on the pinned PS2Recomp source. The runtime validates the mounted image and required module ranges before resetting. The patch covers the verified disc boot plan and does not implement a general UDNL loader.
+
+The rebuilt Windows runner matched the reference's three readiness transitions and accepted the first option-0 packet once. The focused suite passed **14/14**. A missing image preserved the cold providers, mailbox, flags, and IOP RAM. Separate injected late failures in the EESYNC module, a deferred callback, and the SIFCMD worker all ended with no ready flags, mailbox, modules, or RPC servers left over. None accepted an init packet. Evidence and test commands are in `reboot-pilot/sif-handoff-id3/fail-closed/` under the native scratch root.
+
+The next acceptance check is the real disc `CDVDFSV` CALL and completion. The title menu has not rendered.
