@@ -1,0 +1,64 @@
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -421,4 +421,5 @@
+     uint8_t *m_vu1Data = nullptr;
+     bool m_path3Masked = false;
++    bool m_gifFqcPending = false;
+     struct Vif1DirectState
+     {
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -13,4 +13,6 @@
+ namespace
+ {
++    constexpr uint32_t kGifStat = 0x10003020u;
++    constexpr uint32_t kGifFqcMask = 0x1F000000u;
+     inline void inRange(uint32_t offset, size_t bytes, size_t regionSize, const char *op, uint32_t address)
+     {
+@@ -367,4 +369,5 @@
+         // Initialize I/O registers
+         m_ioRegisters.clear();
++        m_gifFqcPending = false;
+
+         // Initialize GS registers
+@@ -431,9 +434,9 @@
+     }
+
+-    constexpr uint32_t kGifStat = 0x10003020u;
+-    constexpr uint32_t kGifFqcMask = 0x1F000000u;
+-    auto gifStatIt = m_ioRegisters.find(kGifStat);
+-    if (gifStatIt != m_ioRegisters.end())
+-        gifStatIt->second &= ~kGifFqcMask;
++    if (m_gifFqcPending)
++    {
++        m_ioRegisters[kGifStat] &= ~kGifFqcMask;
++        m_gifFqcPending = false;
++    }
+
+     uint32_t interruptMask = 0u;
+@@ -1247,4 +1250,6 @@
+
+     m_ioRegisters[address] = value;
++    if (address == kGifStat)
++        m_gifFqcPending = (value & kGifFqcMask) != 0u;
+
+     if (address >= 0x10003C00u && address < 0x10003E00u)
+@@ -2037,8 +2042,7 @@
+     if (observedGifQwc != 0u)
+     {
+-        constexpr uint32_t kGifStat = 0x10003020u;
+-        constexpr uint32_t kGifFqcMask = 0x1F000000u;
+         uint32_t &gifStat = m_ioRegisters[kGifStat];
+         gifStat = (gifStat & ~kGifFqcMask) | (observedGifQwc << 24u);
++        m_gifFqcPending = true;
+     }
+
+@@ -2699,5 +2703,5 @@
+     }
+
+-    if (address == 0x10003020u) // GIF_STAT
++    if (address == kGifStat) // GIF_STAT
+     {
+         uint32_t stat = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;

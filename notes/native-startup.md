@@ -438,3 +438,20 @@ release replay. The 48 kHz host stream still underruns. Four GS tests
 and five IOP suites passed.
 
 Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-gs-ct32-upload-final-20261213`.
+
+### Verified GIF FIFO status cleanup
+
+Apply [the GIF FIFO pending patch](../patches/ps2recomp-gif-fifo-pending.patch)
+after the VIF1 DIRECT framing patch. Guest writes and DMA publication mark
+the FIFO count for cleanup. The next positive-cycle EE checkpoint clears
+the count after IPU service, preserving DMA re-entry order.
+
+A serial title A/B on the Ryzen 7 7435HS Windows 11 host with CPU GS
+and OpenGL presentation at 640×448 improved median guest throughput from
+47.2 to 51.0 VBlanks/s. PCM production rose from 37,650 to 40,834 stereo
+frames/s across windows ending at fields 900–1550. The exact patch replay
+matched release field 750 in display registers, RGBA and VRAM. The title
+GIF capture and 1,636,864 common PCM frames matched. Host audio still
+underruns. The VIF/GIF suite passed three tests and IOP passed five.
+
+Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-gif-status-final-20261213`.

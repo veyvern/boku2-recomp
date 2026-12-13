@@ -27,6 +27,10 @@ target_link_libraries(vif1_upload_test PRIVATE vif1_test_runtime)
 add_executable(vif1_direct_test vif1_direct_test.cpp)
 target_link_libraries(vif1_direct_test PRIVATE vif1_test_runtime)
 
+add_executable(gif_status_test gif_status_test.cpp)
+target_link_libraries(gif_status_test PRIVATE vif1_test_runtime)
+
 enable_testing()
 add_test(NAME vif1_d1_ret_tag_mpg COMMAND vif1_upload_test)
 add_test(NAME vif1_d1_direct_image COMMAND vif1_direct_test)
+add_test(NAME gif_status_fifo_cleanup COMMAND gif_status_test)
