@@ -77,3 +77,22 @@ prompt over that background. Both overlays were absent in the native
 capture. Local replay labels `coordinator-splash-exit-long-20261213`,
 `coordinator-scene-dispatch-proof-20261213`, and
 `coordinator-scene-frame-proof-02-20261213`.
+
+### Title timeout transition
+
+On the Windows x64 no-input replay, the baseline stopped submitting graphics
+after the title fade. These indirect EE targets were reached in order. Each
+successive relink executed the previous target and advanced to the next call.
+
+| Call site | Target | End (exclusive) |
+| --- | --- | --- |
+| `0x0012D788` | `0x001A7650` | `0x001A76EC` |
+| `0x0012D8A8` | `0x001664E8` | `0x001664F4` |
+| `0x0012D788` | `0x001664F8` | `0x0016655C` |
+
+The three-entry replay matched the baseline field 750 RGBA, GS registers, and
+VRAM byte for byte. By field 2200 it had submitted 1,882 GIF packets versus
+1,877 on the baseline. The next unresolved call is `0x0012DD2C` to
+`0x00161410`. Local replay labels
+`coordinator-title-ee-thread-transition-20261213` and
+`coordinator-title-scene-three-seeds-20261213`.
