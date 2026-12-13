@@ -1,0 +1,228 @@
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 09f3d9c..28ba4d4 100644
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -10,6 +10,7 @@
+ #include <atomic>
+ #include <iostream>
+ #include <mutex>
++#include <memory>
+
+ #include "gs/ps2_gif_arbiter.h"
+ #include "ps2_ipu.h"
+@@ -419,13 +420,23 @@ public:
+     uint8_t *m_vu1Code = nullptr;
+     uint8_t *m_vu1Data = nullptr;
+     bool m_path3Masked = false;
+-    uint32_t m_vif1PendingPath2ImageQwc = 0u;
+-    bool m_vif1PendingPath2DirectHl = false;
++    struct Vif1DirectState
++    {
++        uint32_t imageQwc = 0;
++        bool imageDirectHl = false;
++        bool imageFramed = false;
++        uint32_t payloadBytes = 0;
++        bool directHl = false;
++        std::vector<uint8_t> payload;
++    };
++    std::unique_ptr<Vif1DirectState> m_vif1Direct;
++    void processVIF1Data(const uint8_t *data, uint32_t sizeBytes, bool framed);
+     std::vector<std::vector<uint8_t>> m_path3MaskedFifo;
+
+     struct PendingTransfer
+     {
+         bool fromScratchpad = false;
++        bool vifTagTransfer = false;
+         uint32_t srcAddr = 0;
+         uint32_t qwc = 0;
+         std::vector<uint8_t> chainData;
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 0535620..f53c922 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -341,8 +341,7 @@ bool PS2Memory::initialize(size_t ramSize)
+     m_codeRegions.clear();
+     m_path3Masked = false;
+     m_path3MaskedFifo.clear();
+-    m_vif1PendingPath2ImageQwc = 0u;
+-    m_vif1PendingPath2DirectHl = false;
++    m_vif1Direct.reset();
+     resetEeTimers();
+
+     try
+@@ -1259,8 +1258,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+             {
+                 const bool wasPath3Masked = m_path3Masked;
+                 std::memset(&vif1_regs, 0, sizeof(vif1_regs));
+-                m_vif1PendingPath2ImageQwc = 0u;
+-                m_vif1PendingPath2DirectHl = false;
++                m_vif1Direct.reset();
+                 m_path3Masked = false;
+                 if (wasPath3Masked)
+                     flushMaskedPath3Packets();
+@@ -1582,6 +1580,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                         pt.fromScratchpad = false;
+                         pt.srcAddr = 0;
+                         pt.qwc = 0;
++                        pt.vifTagTransfer = transferTagData;
+                         pt.chainData = std::move(chainBuf);
+                         if (channelBase == 0x1000A000)
+                         {
+@@ -2170,7 +2169,7 @@ void PS2Memory::processPendingTransfers()
+     {
+         if (!p.chainData.empty())
+         {
+-            processVIF1Data(p.chainData.data(), static_cast<uint32_t>(p.chainData.size()));
++            processVIF1Data(p.chainData.data(), static_cast<uint32_t>(p.chainData.size()), p.vifTagTransfer);
+         }
+         else if (p.qwc > 0)
+         {
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index a3280a8..e5026e6 100644
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -300,38 +300,76 @@ void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
+ }
+
+ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
++{
++    processVIF1Data(data, sizeBytes, false);
++}
++
++void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes, bool framed)
+ {
+     if (sizeBytes == 0u)
+         return;
++    if (!m_vif1Direct)
++        m_vif1Direct = std::make_unique<Vif1DirectState>();
++
++    auto &direct = *m_vif1Direct;
++    // An interrupted hardware transfer may resume through plain DMA or FIFO.
++    framed = framed || direct.imageFramed || direct.payloadBytes != 0;
++    auto submitImage = [&](const uint8_t *pixels, uint32_t availableQw, bool directHl)
++    {
++        const uint32_t chunkQw = std::min(direct.imageQwc, availableQw);
++        if (chunkQw == 0)
++            return 0u;
++
++        std::vector<uint8_t> packet(16u + chunkQw * 16u, 0u);
++        const uint64_t tag = static_cast<uint64_t>(chunkQw) |
++                             (chunkQw == direct.imageQwc ? (1ull << 15) : 0ull) |
++                             (static_cast<uint64_t>(kGifFmtImage) << 58);
++        std::memcpy(packet.data(), &tag, sizeof(tag));
++        std::memcpy(packet.data() + 16u, pixels, chunkQw * 16u);
++        submitGifPacket(GifPathId::Path2, packet.data(), static_cast<uint32_t>(packet.size()), true, directHl);
++        direct.imageQwc -= chunkQw;
++        if (direct.imageQwc == 0)
++            direct.imageFramed = false;
++        return chunkQw * 16u;
++    };
++    auto submitDirect = [&](const uint8_t *bytes, uint32_t count, bool directHl)
++    {
++        if (framed && direct.imageQwc)
++        {
++            const uint32_t consumed = submitImage(bytes, count / 16u, directHl);
++            bytes += consumed;
++            count -= consumed;
++        }
++        if (count != 0)
++        {
++            submitGifPacket(GifPathId::Path2, bytes, count, true, directHl);
++            direct.imageQwc = pendingGifImageQwc(bytes, count);
++            direct.imageDirectHl = directHl;
++            direct.imageFramed = framed && direct.imageQwc != 0;
++        }
++    };
+
+     uint32_t pos = 0;
++    if (direct.payloadBytes != 0)
++    {
++        const auto bytes = std::min(sizeBytes, direct.payloadBytes - static_cast<uint32_t>(direct.payload.size()));
++        direct.payload.insert(direct.payload.end(), data, data + bytes);
++        if (direct.payload.size() != direct.payloadBytes)
++            return;
++        submitDirect(direct.payload.data(), direct.payloadBytes, direct.directHl);
++        direct.payloadBytes = 0;
++        direct.payload.clear();
++        pos = bytes;
++    }
+
+     while (pos + 4 <= sizeBytes)
+     {
+-        if (m_vif1PendingPath2ImageQwc != 0u)
++        if (!framed && direct.imageQwc != 0)
+         {
+-            const uint32_t availableQw = (sizeBytes - pos) / 16u;
+-            if (availableQw == 0u)
+-            {
++            const auto consumed = submitImage(data + pos, (sizeBytes - pos) / 16u, direct.imageDirectHl);
++            if (consumed == 0)
+                 break;
+-            }
+-
+-            const uint32_t chunkQw = std::min<uint32_t>(m_vif1PendingPath2ImageQwc, availableQw);
+-            std::vector<uint8_t> imagePacket(16u + static_cast<size_t>(chunkQw) * 16u, 0u);
+-            const uint64_t imageTag =
+-                static_cast<uint64_t>(chunkQw & 0x7FFFu) |
+-                ((m_vif1PendingPath2ImageQwc == chunkQw) ? (1ull << 15) : 0ull) |
+-                (static_cast<uint64_t>(kGifFmtImage) << 58);
+-            std::memcpy(imagePacket.data(), &imageTag, sizeof(imageTag));
+-            std::memcpy(imagePacket.data() + 16u, data + pos, static_cast<size_t>(chunkQw) * 16u);
+-            submitGifPacket(GifPathId::Path2, imagePacket.data(), static_cast<uint32_t>(imagePacket.size()), true, m_vif1PendingPath2DirectHl);
+-
+-            pos += chunkQw * 16u;
+-            m_vif1PendingPath2ImageQwc -= chunkQw;
+-            if (m_vif1PendingPath2ImageQwc == 0u)
+-            {
+-                m_vif1PendingPath2DirectHl = false;
+-            }
++            pos += consumed;
+             continue;
+         }
+
+@@ -487,33 +525,21 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+         }
+         else if (opcode == VIF_DIRECT || opcode == VIF_DIRECTHL)
+         {
+-            uint32_t qwCount = imm;
+-            if (qwCount == 0)
+-                qwCount = 65536;
+-            const uint32_t availableQw = (sizeBytes - pos) / 16u;
+-            const bool truncated = qwCount > availableQw;
+-            if (qwCount > availableQw)
+-                qwCount = availableQw;
+-
+-            if (qwCount > 0)
++            const uint32_t bytes = (imm ? imm : 65536u) * 16u;
++            const uint32_t available = sizeBytes - pos;
++            const bool directHl = opcode == VIF_DIRECTHL;
++            if (framed && available < bytes)
+             {
+-                const bool directHl = (opcode == VIF_DIRECTHL);
+-                submitGifPacket(GifPathId::Path2, data + pos, qwCount * 16, true, directHl);
+-
+-                const uint32_t pendingImageQw = pendingGifImageQwc(data + pos, qwCount * 16u);
+-                if (pendingImageQw != 0u)
+-                {
+-                    m_vif1PendingPath2ImageQwc = pendingImageQw;
+-                    m_vif1PendingPath2DirectHl = directHl;
+-                }
+-            }
+-
+-            pos += qwCount * 16;
+-            if (truncated)
+-            {
+-                pos = sizeBytes;
++                direct.payloadBytes = bytes;
++                direct.directHl = directHl;
++                direct.payload.assign(data + pos, data + sizeBytes);
+                 break;
+             }
++            const uint32_t count = std::min(bytes, available & ~15u);
++            submitDirect(data + pos, count, directHl);
++            pos += count;
++            if (count != bytes)
++                break;
+             continue;
+         }
+         else if ((opcode & 0x60) == 0x60)

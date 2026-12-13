@@ -317,3 +317,22 @@ The clean IOP build passed all five suites. A Windows x64 replay with the genera
 thunk reached the visible Sony splash at 640×448 using the CPU GS backend. Colored
 blocks appeared below the splash text. The title menu is still unverified.
 Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-rx-original-services-visible-20261213-02`.
+
+### Verified VIF1 framing restores the title overlay
+
+Apply [the VIF1 DIRECT framing patch](../patches/ps2recomp-vif1-direct-framing.patch)
+to the pinned PS2Recomp source. VIF1 DMA chains with tag transfer enabled now
+decode DIRECT and DIRECTHL before forwarding pending GIF IMAGE bytes. A
+partial DIRECT resumes across DMA submissions, and VIF1 reset clears it.
+
+Configure [the VIF1 test project](../tests/vif1-upload/CMakeLists.txt) with
+`-DPS2RECOMP_SOURCE=<patched source tree>`, build Release, and run CTest.
+The new regression covers exact image bytes, the following draw and MARK,
+split DIRECTHL, reset, and the legacy raw continuation path.
+
+The native Windows x64 CPU GS replay restored the title logo, Start prompt,
+and copyright. Both sampled fields matched all nine PCSX2 image-upload
+hashes, including the missing 24,576-byte group. The lower half of the
+native frame duplicated the lake background. Field composition and
+controller progression remain open.
+Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-title-vif-production-20261213`.
