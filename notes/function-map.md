@@ -92,7 +92,14 @@ successive relink executed the previous target and advanced to the next call.
 
 The three-entry replay matched the baseline field 750 RGBA, GS registers, and
 VRAM byte for byte. By field 2200 it had submitted 1,882 GIF packets versus
-1,877 on the baseline. The next unresolved call is `0x0012DD2C` to
+1,877 on the baseline. Its next unresolved call was `0x0012DD2C` to
 `0x00161410`. Local replay labels
 `coordinator-title-ee-thread-transition-20261213` and
 `coordinator-title-scene-three-seeds-20261213`.
+
+The fourth seed, `[0x00161410,0x00161438)`, is a 40-byte leaf with a
+return at `0x00161430` and a NOP in the delay slot. Adding it let the replay
+submit 1,917 GIF packets by field 2200 and 1,954 by field 2240. The replay
+reported zero missing indirect targets before its cap, and the field 750
+RGBA, GS registers, and VRAM still matched. Local replay
+`coordinator-title-scene-four-seeds-20261213/run-async`.
