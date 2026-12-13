@@ -1,0 +1,366 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.cpp b/ps2xIOP/src/emulator/core/iop_kernel.cpp
+--- a/ps2xIOP/src/emulator/core/iop_kernel.cpp
++++ b/ps2xIOP/src/emulator/core/iop_kernel.cpp
+@@ -28,9 +28,12 @@
+         m_threads.clear();
+         m_semaphores.clear();
+         m_eventFlags.clear();
++        m_mailboxes.clear();
+         m_nextThreadId = 1;
+         m_nextSemaphoreId = 1;
+         m_nextEventFlagId = 1;
++        m_nextMailboxId = 1;
++        m_nextMailboxWaitOrder = 0;
+         m_currentThread = nullptr;
+         m_maybeDeadThreads = false;
+     }
+@@ -170,7 +173,14 @@
+                 setV0(-1);
+                 return true;
+             }
+-            if (it->second.state == IopThreadState::Sleep ||
++            if (it->second.state == IopThreadState::Mailbox)
++            {
++                it->second.waitId = 0;
++                it->second.waitResultAddress = 0;
++                it->second.cpu.gpr[2] = static_cast<uint32_t>(-418); // KE_RELEASE_WAIT
++                it->second.state = IopThreadState::Ready;
++            }
++            else if (it->second.state == IopThreadState::Sleep ||
+                 it->second.state == IopThreadState::Delay ||
+                 it->second.state == IopThreadState::Semaphore ||
+                 it->second.state == IopThreadState::EventFlag)
+@@ -331,6 +341,7 @@
+         case IopThreadState::Delay:
+         case IopThreadState::Semaphore:
+         case IopThreadState::EventFlag:
++        case IopThreadState::Mailbox:
+             status = 0x04u;
+             break;
+         case IopThreadState::Suspended:
+@@ -352,7 +363,8 @@
+         m_memory.write32(outputAddress + 32u, thread.priority);
+         m_memory.write32(outputAddress + 36u, thread.state == IopThreadState::Sleep ? 1u : thread.state == IopThreadState::Delay   ? 2u
+                                                                                        : thread.state == IopThreadState::Semaphore ? 3u
+-                                                                                       : thread.state == IopThreadState::EventFlag ? 4u
++                                                                                        : thread.state == IopThreadState::EventFlag ? 4u
++                                                                                        : thread.state == IopThreadState::Mailbox   ? 5u
+                                                                                                                                    : 0u);
+         m_memory.write32(outputAddress + 40u, static_cast<uint32_t>(thread.waitId));
+         m_memory.write32(outputAddress + 44u, static_cast<uint32_t>(thread.wakeupCount));
+@@ -693,6 +705,141 @@
+         }
+     }
+ 
++    bool IopKernel::dispatchMailboxImport(uint16_t ordinal, IopCpuState &cpu)
++    {
++        constexpr uint32_t kThreadPriority = 1u;
++        constexpr uint32_t kMessagePriority = 4u;
++        const uint32_t a0 = cpu.gpr[4];
++        const uint32_t a1 = cpu.gpr[5];
++        const auto setV0 = [&](int32_t result) { cpu.gpr[2] = static_cast<uint32_t>(result); };
++        const auto isRamWord = [&](uint32_t address)
++        { return address != 0u && (address & 3u) == 0u && m_memory.ownsRamRange(address, 4u); };
++
++        if (ordinal == 4u) // CreateMbx
++        {
++            if (!isRamWord(a0) || !m_memory.ownsRamRange(a0, 8u))
++            {
++                setV0(-201); // KE_ILLEGAL_OBJECT
++                return true;
++            }
++            const uint32_t attr = m_memory.read32(a0);
++            if ((attr & ~(kThreadPriority | kMessagePriority)) != 0u)
++            {
++                setV0(-401); // KE_ILLEGAL_ATTR
++                return true;
++            }
++            const int id = m_nextMailboxId++;
++            m_mailboxes.emplace(id, Mailbox{attr, {}});
++            setV0(id);
++            return true;
++        }
++
++        if (ordinal != 5u && ordinal != 6u && ordinal != 8u)
++            return false;
++
++        const int id = static_cast<int>(ordinal == 8u ? a1 : a0);
++        const auto mailbox = m_mailboxes.find(id);
++        if (mailbox == m_mailboxes.end())
++        {
++            setV0(-410); // KE_UNKNOWN_MBXID
++            return true;
++        }
++
++        Mailbox &box = mailbox->second;
++        auto &messages = box.messages;
++        const bool ownsCpu = m_currentThread != nullptr && &m_currentThread->cpu == &cpu;
++        const auto resume = [&](IopThread &thread, int32_t result)
++        {
++            thread.cpu.gpr[2] = static_cast<uint32_t>(result);
++            thread.waitId = 0;
++            thread.waitResultAddress = 0;
++            thread.state = IopThreadState::Ready;
++            if (ownsCpu && thread.priority < m_currentThread->priority && m_memory.interruptControl() != 0u)
++                cpu.yielded = true;
++        };
++
++        if (ordinal == 8u) // ReceiveMbx
++        {
++            if (a0 != 0u && !isRamWord(a0))
++            {
++                setV0(-201); // KE_ILLEGAL_OBJECT
++            }
++            else if (!messages.empty())
++            {
++                if (a0 == 0u)
++                {
++                    setV0(-201);
++                    return true;
++                }
++                const uint32_t message = messages.front();
++                messages.erase(messages.begin());
++                if (!messages.empty())
++                    m_memory.write32(messages.back(), messages.front());
++                m_memory.write32(a0, message);
++                setV0(0);
++            }
++            else if (ownsCpu)
++            {
++                m_currentThread->waitId = id;
++                m_currentThread->waitResultAddress = a0;
++                m_currentThread->mailboxWaitOrder = m_nextMailboxWaitOrder++;
++                m_currentThread->state = IopThreadState::Mailbox;
++                cpu.yielded = true;
++            }
++            else
++                setV0(-417); // KE_CAN_NOT_WAIT
++            return true;
++        }
++
++        IopThread *first = nullptr;
++        for (auto &[threadId, thread] : m_threads)
++        {
++            if (thread.state != IopThreadState::Mailbox || thread.waitId != id)
++                continue;
++            if (ordinal == 5u) // DeleteMbx
++            {
++                resume(thread, -425); // KE_WAIT_DELETE
++                continue;
++            }
++            const bool orderByPriority = (box.attr & kThreadPriority) != 0u;
++            if (first == nullptr ||
++                (orderByPriority && thread.priority != first->priority ? thread.priority < first->priority
++                                                                      : thread.mailboxWaitOrder < first->mailboxWaitOrder))
++                first = &thread;
++        }
++        if (ordinal == 5u)
++            m_mailboxes.erase(mailbox);
++        else if (first != nullptr) // SendMbx directly hands the packet to a waiter.
++        {
++            if (first->waitResultAddress != 0u)
++                m_memory.write32(first->waitResultAddress, a1);
++            resume(*first, 0);
++        }
++        else
++        {
++            if (!isRamWord(a1) || !m_memory.ownsRamRange(a1, 8u))
++            {
++                setV0(-201);
++                return true;
++            }
++            auto position = messages.end();
++            if ((box.attr & kMessagePriority) != 0u)
++            {
++                const uint8_t priority = m_memory.read8(a1 + 4u);
++                position = std::find_if(messages.begin(), messages.end(), [&](uint32_t message)
++                { return priority < m_memory.read8(message + 4u); });
++            }
++            // Preserve the guest packet's circular next links while keeping queue traversal in host RAM.
++            const uint32_t next = messages.empty() ? a1 : position == messages.end() ? messages.front() : *position;
++            const uint32_t previous = messages.empty() ? a1 : position == messages.begin() ? messages.back() : *(position - 1);
++            messages.insert(position, a1);
++            m_memory.write32(previous, a1);
++            m_memory.write32(a1, next);
++        }
++        setV0(0);
++        return true;
++    }
++
+     void IopKernel::sleepCurrent(IopCpuState &cpu)
+     {
+         if (m_currentThread == nullptr)
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.h b/ps2xIOP/src/emulator/core/iop_kernel.h
+--- a/ps2xIOP/src/emulator/core/iop_kernel.h
++++ b/ps2xIOP/src/emulator/core/iop_kernel.h
+@@ -5,6 +5,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <map>
++#include <vector>
+ 
+ namespace ps2x::iop::detail
+ {
+@@ -19,6 +20,7 @@
+         Delay,
+         Semaphore,
+         EventFlag,
++        Mailbox,
+         Suspended,
+         Dead,
+     };
+@@ -40,6 +42,7 @@
+         uint32_t waitBits = 0;
+         uint32_t waitMode = 0;
+         uint32_t waitResultAddress = 0;
++        uint64_t mailboxWaitOrder = 0;
+         int wakeupCount = 0;
+         // The emulator ended this thread's slice although the thread could still run. The IOP kernel does
+         // not time-slice: such a thread keeps the CPU until it blocks or a higher-priority thread becomes
+@@ -58,6 +61,7 @@
+         [[nodiscard]] bool dispatchThreadImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
+         [[nodiscard]] bool dispatchSemaphoreImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] bool dispatchEventImport(uint16_t ordinal, IopCpuState &cpu);
++        [[nodiscard]] bool dispatchMailboxImport(uint16_t ordinal, IopCpuState &cpu);
+ 
+         [[nodiscard]] int createInternalEventFlag(uint32_t attr, uint32_t option, uint32_t bits);
+         [[nodiscard]] bool setInternalEventFlag(int id, uint32_t bits);
+@@ -106,6 +110,12 @@
+             uint32_t option = 0;
+         };
+ 
++        struct Mailbox
++        {
++            uint32_t attr;
++            std::vector<uint32_t> messages;
++        };
++
+         [[nodiscard]] bool referThreadStatus(int id, uint32_t outputAddress);
+         void wakeOneSemaphore(int id);
+         [[nodiscard]] static bool eventSatisfied(const EventFlag &event, uint32_t bits, uint32_t mode);
+@@ -117,9 +127,12 @@
+         bool m_maybeDeadThreads = false;
+         std::map<int, Semaphore> m_semaphores;
+         std::map<int, EventFlag> m_eventFlags;
++        std::map<int, Mailbox> m_mailboxes;
+         uint32_t m_nextThreadId = 1;
+         uint32_t m_nextSemaphoreId = 1;
+         uint32_t m_nextEventFlagId = 1;
++        int m_nextMailboxId = 1;
++        uint64_t m_nextMailboxWaitOrder = 0;
+         IopThread *m_currentThread = nullptr;
+     };
+ }
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -413,6 +413,8 @@
+                            ? ImportDisposition::Handled
+                            : ImportDisposition::Missing;
+             }
++            if (iequals(call.library, "thmsgbx") && kernel.dispatchMailboxImport(call.ordinal, cpu))
++                return ImportDisposition::Handled;
+             if (iequals(call.library, "sifcmd"))
+             {
+                 return rpc.dispatchSifCmdImport(call.ordinal, cpu)
+diff --git a/ps2xIOP/tests/iop_compatibility_tests.cpp b/ps2xIOP/tests/iop_compatibility_tests.cpp
+--- a/ps2xIOP/tests/iop_compatibility_tests.cpp
++++ b/ps2xIOP/tests/iop_compatibility_tests.cpp
+@@ -277,6 +277,89 @@
+         require(iop.debugSnapshot().diagnostics.size() <= 32u, "unbounded module diagnostics");
+         iop.reset();
+         require(iop.debugSnapshot().diagnostics.empty(), "stale load outcomes survived reset");
++    }
++
++    void mailboxWait()
++    {
++        Host host;
++        IopSubsystem iop(host);
++        Irx image;
++        const auto jal = [](uint32_t address) { return 0x0C000000u | (address >> 2u); };
++        constexpr uint32_t createMbx = 0x10194u;
++        constexpr uint32_t deleteMbx = 0x1019Cu;
++        constexpr uint32_t sendMbx = 0x101A4u;
++        constexpr uint32_t receiveMbx = 0x101ACu;
++        constexpr uint32_t createThread = 0x101D4u;
++        constexpr uint32_t startThread = 0x101DCu;
++        constexpr uint32_t delayThread = 0x101E4u;
++        image.words(0x000u, {
++            0x03E08021u, 0x3C110001u,           // save ra; s1 = 0x10000
++            jal(createMbx), 0x36240300u,        // CreateMbx(&descriptor)
++            0xAE220340u,                       // save mailbox id
++            jal(createThread), 0x36240310u,
++            0x00402021u, jal(startThread), 0u,
++            jal(createThread), 0x36240324u,
++            0x00402021u, jal(startThread), 0u,
++            0x02000008u, 0x00001021u,           // return 0
++        });
++        image.words(0x080u, {
++            0x03E08021u, 0x3C110001u,
++            0x8E250340u, jal(receiveMbx), 0x36240344u,
++            0x8E280344u, 0xAE220348u,           // save ReceiveMbx result
++            0x02000008u, 0xAE28034Cu,           // record pointer seen by receiver
++        });
++        image.words(0x0C0u, {
++            0x03E08021u, 0x3C110001u,
++            0x24080001u, 0xAE280350u,           // progress while the receiver is blocked
++            jal(delayThread), 0x240403E8u,
++            0x36250380u, jal(sendMbx), 0x2404FFFFu,
++            0xAE220354u,
++            0x3624036Cu, jal(receiveMbx), 0x2405FFFFu,
++            0xAE220358u,
++            0x8E240340u, jal(sendMbx), 0x36250380u,
++            0xAE22035Cu,
++            0x8E240340u, jal(sendMbx), 0x36250388u, // no waiter: queue a packet
++            0xAE220360u,
++            0x8E250340u, jal(receiveMbx), 0x36240364u,
++            0xAE220368u,
++            0x8E240340u, jal(deleteMbx), 0u,
++            0xAE220370u,
++            0x8E250340u, jal(receiveMbx), 0x3624036Cu,
++            0x02000008u, 0xAE220374u,
++        });
++        image.words(0x180u, {0x41E00000u, 0u, 0x0101u, 0x736D6874u, 0x00786267u,
++                             0x03E00008u, 0x24000004u, 0x03E00008u, 0x24000005u,
++                             0x03E00008u, 0x24000006u, 0x03E00008u, 0x24000008u, 0u, 0u});
++        image.words(0x1C0u, {0x41E00000u, 0u, 0x0101u, 0x61626874u, 0x00006573u,
++                             0x03E00008u, 0x24000004u, 0x03E00008u, 0x24000006u,
++                             0x03E00008u, 0x24000021u, 0u, 0u});
++        image.words(0x300u, {0u, 0xFFu}); // disc FILEIO's CreateMbx descriptor
++        image.words(0x310u, {0x02000000u, 0u, 0x10080u, 0x800u, 96u});
++        image.words(0x324u, {0x02000000u, 0u, 0x100C0u, 0x800u, 100u});
++        image.words(0x344u, {0xCCCCCCCCu, 0xCCCCCCCCu, 0xCCCCCCCCu});
++        image.words(0x36Cu, {0xCCCCCCCCu});
++        image.install(host);
++        require(iop.loadModuleBuffer(0x1000u).moduleId > 0, "mailbox test IRX failed to load");
++
++        const auto word = [&](uint32_t offset)
++        {
++            uint32_t value = 0u;
++            require(iop.readMemory(0x10000u + offset, &value, sizeof(value)), "mailbox test read failed");
++            return value;
++        };
++        iop.runEeCycles(4096u);
++        require(word(0x350u) == 1u, "lower-priority thread did not progress during ReceiveMbx");
++        require(word(0x344u) == 0xCCCCCCCCu && word(0x348u) == 0xCCCCCCCCu &&
++                word(0x34Cu) == 0xCCCCCCCCu,
++                "empty ReceiveMbx did not block with output untouched");
++        iop.runEeCycles(1'000'000u);
++        require(word(0x348u) == 0u && word(0x344u) == 0x10380u && word(0x34Cu) == 0x10380u,
++                "receiver resumed without the exact message pointer");
++        require(word(0x354u) == uint32_t(-410) && word(0x358u) == uint32_t(-410) &&
++                word(0x36Cu) == 0xCCCCCCCCu, "unknown mailbox ID did not fail without writing output");
++        require(word(0x35Cu) == 0u && word(0x360u) == 0u && word(0x364u) == 0x10388u &&
++                word(0x368u) == 0u && word(0x388u) == 0x10388u, "queued packet did not round trip");
++        require(word(0x370u) == 0u && word(0x374u) == uint32_t(-410), "deleted mailbox remained valid");
+     }
+ 
+     void libsdUnchanged()
+@@ -309,6 +392,7 @@
+         {"Unsupported debug and game IRX stay unsupported", unknownModulesStayUnknown},
+         {"HLE repeated loads and alias lifetime", moduleLifetime},
+         {"Loader outcomes are bounded and resettable", loaderDiagnostics},
++        {"IOP mailbox blocks and wakes the receiver with its message", mailboxWait},
+         {"LIBSD audio dispatch is unchanged", libsdUnchanged},
+     };
+     return run(tests);
