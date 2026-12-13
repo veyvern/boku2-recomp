@@ -1,0 +1,105 @@
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -509,8 +509,9 @@
+                 const uint32_t receive = command[10];
+                 const uint32_t receiveSize = command[11];
+                 const uint32_t sendSize = command[9];
+-                // SifRpcCallPkt's rmode=1 requests RPC_END after the data DMA.
+-                if ((receive == 0u && receiveSize != 0u) || command[12] != 1u || (command[0] >> 8u) != sendSize)
++                // rmode=0 returns the freed request packet by DMA instead of sending RPC_END.
++                const uint32_t replyMode = command[12];
++                if ((receive == 0u && receiveSize != 0u) || replyMode > 1u || (command[0] >> 8u) != sendSize)
+                     return;
+
+                 const auto disc = std::find_if(m_servers.begin(), m_servers.end(), [&](const auto &entry)
+@@ -524,6 +525,15 @@
+                     if (server.function == 0u || (server.function & 3u) != 0u ||
+                         !m_memory.ownsRamRange(server.function, 4u) || receiveSize > 0xFFFFFFu)
+                         return;
++                    uint32_t requestPacket = command[5];
++                    if (replyMode == 0u)
++                    {
++                        SifPacket activePacket{};
++                        if (!m_host.normalizeGuestAddress(command[5], requestPacket) || requestPacket == 0u ||
++                            (requestPacket & 15u) != 0u ||
++                            !m_host.readGuest(requestPacket, activePacket.data(), sizeof(activePacket)))
++                            return;
++                    }
+                     // The SDK places the input descriptor immediately before the command in the same DMA list.
+                     if (sendSize != 0u &&
+                         (server.buffer == 0u || command[1] != server.buffer ||
+@@ -531,7 +541,7 @@
+                          transfer.precedingIopWrite.size != sendSize || !m_memory.ownsRamRange(server.buffer, sendSize)))
+                         return;
+                     DiscCall call{server.sid, server.registration, server.function, server.gp, server.buffer,
+-                                  command[8], command[5], command[7], {receive, receiveSize}, {}};
++                                  command[8], requestPacket, command[7], replyMode == 1u, {receive, receiveSize}, {}};
+                     if (sendSize != 0u)
+                     {
+                         const auto *input = m_memory.ram().data() + IopMemory::physicalAddress(server.buffer);
+@@ -541,7 +551,7 @@
+                     return;
+                 }
+
+-                if (receive == 0u)
++                if (receive == 0u || replyMode != 1u)
+                     return;
+                 const auto scmd = m_servers.find(kCdvdScmdSid);
+                 if (scmd != m_servers.end() && scmd->second.coldBoot && command[13] == scmd->second.serverData)
+@@ -684,11 +694,17 @@
+     {
+         const uint32_t bytes = result != 0u ? call.receive.size : 0u;
+         if (m_eeSifReceiveAddress == 0u ||
+-            (m_discSif && !eeSifMailboxFree()) ||
++            (call.sendRpcEnd && m_discSif && !eeSifMailboxFree()) ||
+             (bytes != 0u && (!m_memory.ownsRamRange(result, bytes) ||
+                             !m_host.writeGuest(call.receive.address,
+                                                m_memory.ram().data() + IopMemory::physicalAddress(result), bytes))))
+             return;
++        if (!call.sendRpcEnd)
++        {
++            const SifPacket reply{0u, 0u, 0u, 0u, 0u, 0u, 0u, call.client, kRpcCall};
++            (void)m_host.writeGuest(call.requestPacket, reply.data(), sizeof(reply));
++            return;
++        }
+         const std::array<uint32_t, kRpcPacketSize / sizeof(uint32_t)> reply{
+             kRpcPacketSize | (bytes << 8u), bytes != 0u ? call.receive.address : 0u,
+             kRpcEnd, 0u, 0u, call.requestPacket, 0u, call.client, kRpcCall};
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -74,6 +74,7 @@
+             uint32_t function;
+             uint32_t requestPacket;
+             uint32_t client;
++            bool sendRpcEnd;
+             GuestBuffer receive;
+             std::vector<uint8_t> input;
+         };
+diff --git a/ps2xIOP/tests/iop_emulator_tests.cpp b/ps2xIOP/tests/iop_emulator_tests.cpp
+--- a/ps2xIOP/tests/iop_emulator_tests.cpp
++++ b/ps2xIOP/tests/iop_emulator_tests.cpp
+@@ -173,6 +173,22 @@
+         if (eeWord(mailbox + 36u) != descriptor + 0x80u || eeWord(mailbox + 40u) != 0x1200u)
+             return false;
+         host.zeroGuest(mailbox, 64u);
++        constexpr uint32_t soundRequest = 0x600u, soundResult = 0x640u;
++        const std::array<uint32_t, 16> soundCall{64u, 0u, 0x8000000Au, 0u, 5u, soundRequest, 9u, 0x540u,
++                                               32u, 0u, soundResult, 4u, 0u, descriptor + 0x80u};
++        if (!host.writeGuest(soundRequest, soundCall.data(), sizeof(soundCall)))
++            return false;
++        const auto interruptsBeforeSound = host.sifCompletions.size();
++        submit(soundCall);
++        const auto sound = rpc.takeReadyDiscCall();
++        if (!sound || sound->sid != 0xD000u || sound->function != 32u)
++            return false;
++        memory.write32(0x1400u, 0x12345678u);
++        rpc.completeDiscCall(*sound, 0x1400u);
++        if (eeWord(soundResult) != 0x12345678u || eeWord(soundRequest + 0x10u) != 0u ||
++            eeWord(soundRequest + 0x18u) != 0u || eeWord(mailbox) != 0u ||
++            host.sifCompletions.size() != interruptsBeforeSound)
++            return false;
+         bind[8] = 0x80000001u;
+         cpu.gpr[4] = descriptor + 0x40u;
+         cpu.gpr[5] = bind[8];
