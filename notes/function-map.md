@@ -62,3 +62,18 @@ A scratch relink with the generated entry and the existing disc-service candidat
 advanced to the Sony Computer Entertainment splash. The captured window showed
 visible graphics corruption below the splash text. The title menu remains unverified.
 Local replay label `coordinator-rx-thunk-replay-20261213`.
+
+The post-splash replay stopped at a guest `JALR` from `0x0012D788` to
+`0x001A69E0`. The 104-byte callback ends after its return delay slot at
+`0x001A6A44`. Translating it advanced the same boot to a second table
+dispatch from `0x0012D8A8` to `0x001A7640`. This 12-byte thunk sets
+`a0=0x003556C8` in the jump delay slot and tail-jumps to `0x0012DCA0`.
+
+The targeted trace confirmed entry to `0x001A7640`. The two new seeds
+carried startup past the previous stop at GIF packet 435. At tick 5760 the
+native replay had submitted 861 GIF packets and showed the animated
+title background. The PCSX2 reference showed the game logo and Start
+prompt over that background. Both overlays were absent in the native
+capture. Local replay labels `coordinator-splash-exit-long-20261213`,
+`coordinator-scene-dispatch-proof-20261213`, and
+`coordinator-scene-frame-proof-02-20261213`.
