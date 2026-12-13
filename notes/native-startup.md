@@ -173,3 +173,15 @@ Apply [`ps2recomp-iop-reboot.patch`](../patches/ps2recomp-iop-reboot.patch) afte
 The rebuilt Windows runner matched the reference's three readiness transitions and accepted the first option-0 packet once. The focused suite passed **14/14**. A missing image preserved the cold providers, mailbox, flags, and IOP RAM. Separate injected late failures in the EESYNC module, a deferred callback, and the SIFCMD worker all ended with no ready flags, mailbox, modules, or RPC servers left over. None accepted an init packet. Evidence and test commands are in `reboot-pilot/sif-handoff-id3/fail-closed/` under the native scratch root.
 
 The next acceptance check is the real disc `CDVDFSV` CALL and completion. The title menu has not rendered.
+
+### Deferred disc RPC pilot
+
+The native scratch runner executed the original `CDVDFSV` Init handler, woke the main thread on semaphore `20`, and left `0x00214158`. Its reply was `{1, 0x219, 0x226, 0}`; the reference returned `{1, 0x219, 0x219, 0}`. The trace identifies the differing word: the handler's `cdvdman:50` call with argument `-9` went through the existing high-level import and returned `0x226`. Native startup completed GetDiskType afterward and reached another bind (`0x80000001`, semaphore `24`). Its service identity requires checking against the title's actual request path.
+
+The initial focused suite passed **15/15** and the new test failed on the reboot-only baseline. It verifies deferred execution, single dispatch, payload visibility before SIF0 completion, and reset discard. Evidence: `reboot-pilot/sif-handoff-id3/disc-rpc-id3/native-import-proof.stderr.log:213–231`.
+
+### Verified disc RPC patch
+
+Apply [`ps2recomp-iop-disc-rpc.patch`](../patches/ps2recomp-iop-disc-rpc.patch) after the reboot patch. With a compatible disc provider registered, the runtime calls the original `sceCdSC(-9)` export, which returns the version from the module's IRX ID. The cold HLE fallback remains `0x0226`. With the fix, the Windows game received `{1, 0x219, 0x219, 0}`, woke semaphore `20`, and received `0x14` from GetDiskType. The focused suite passed **16/16**; the provider regression failed on the prior candidate.
+
+The packaged runner stops at FILEIO bind (SID `0x80000001`). A separate scratch probe allowed the bind and open RPC, but the caller still waited on semaphore `28`. That probe is not part of the patch and did not reach LOADFILE. Evidence: `disc-rpc-id3/provider-fileio-traced.stderr.log` under the SIF handoff scratch directory.

@@ -1,0 +1,543 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
+index 2359f6e5ef0fe1aed92931bd801575798832d0c7..bb531e579c1cc7823b20316f63134ec68d585d75 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_host.h
++++ b/ps2xIOP/include/ps2x/iop/iop_host.h
+@@ -141,5 +141,6 @@ namespace ps2x::iop
+         virtual void setSifSubFlags(uint32_t) {}
+         [[nodiscard]] virtual uint32_t readSifFlags(uint32_t) const { return 0u; }
+         virtual void clearSifMainFlags(uint32_t) {}
++        virtual void raiseEeSif0() {}
+     };
+ }
+diff --git a/ps2xIOP/include/ps2x/iop/iop_types.h b/ps2xIOP/include/ps2x/iop/iop_types.h
+index 3491440910af1a6b71c367e170f62e364ee82ecb..d307e94bde2fe2634921ca737cb53ece0ab01ad3 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_types.h
++++ b/ps2xIOP/include/ps2x/iop/iop_types.h
+@@ -125,6 +125,8 @@ namespace ps2x::iop
+         uint32_t sourceAddress = 0;
+         uint32_t destinationAddress = 0;
+         uint32_t size = 0;
++        // Previous completed descriptor from the same SetDma list, if any.
++        GuestBuffer precedingIopWrite{};
+     };
+ 
+     struct DebugMetric
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 05865bf99e9d913edda3cc51e0de3566ed312537..8bd28c247b7791ed586f81e2e6462b62980130db 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -351,7 +351,18 @@ namespace ps2x::iop::detail
+             if (iequals(call.library, "sysmem") && sysmem.dispatchImport(call.ordinal, cpu))
+                 return ImportDisposition::Handled;
+ 
+-            if (iequals(call.library, "cdvdman") && cdvd.dispatchImport(call.ordinal, cpu))
++            const bool isCdvdman = iequals(call.library, "cdvdman");
++            if (isCdvdman && call.ordinal == 50u && a0 == static_cast<uint32_t>(-9))
++            {
++                // sceCdSC(-9) reports the provider's IRX version, distinct from its export table version.
++                if (const uint32_t target = imports.resolve(call.library, call.ordinal, call.version))
++                {
++                    cpu.pc = target;
++                    cpu.branchPending = false;
++                    return ImportDisposition::JumpToGuest;
++                }
++            }
++            if (isCdvdman && cdvd.dispatchImport(call.ordinal, cpu))
+             {
+                 if (const auto callback = cdvd.takeCompletionCallback())
+                 {
+@@ -558,7 +569,13 @@ namespace ps2x::iop::detail
+ 
+         uint32_t runCpu(CpuState &cpu, uint32_t instructionBudget)
+         {
+-            CpuState *previous = activeCpu;
++            struct ActiveCpuGuard
++            {
++                CpuState *&active;
++                CpuState *previous;
++                ~ActiveCpuGuard() { active = previous; }
++            };
++            const ActiveCpuGuard restoreCpu{activeCpu, activeCpu};
+             activeCpu = &cpu;
+             const uint64_t start = totalInstructions;
+             while (!cpu.stopped && !cpu.yielded && totalInstructions - start < instructionBudget)
+@@ -579,7 +596,6 @@ namespace ps2x::iop::detail
+                 if (rebootWorker == RebootWorker::Failed)
+                     break;
+             }
+-            activeCpu = previous;
+             return static_cast<uint32_t>(totalInstructions - start);
+         }
+ 
+@@ -590,7 +606,8 @@ namespace ps2x::iop::detail
+                               uint32_t a3,
+                               uint32_t gp,
+                               uint32_t budget = kMaxCallInstructions,
+-                              bool probe = false)
++                              bool probe = false,
++                              bool *returned = nullptr)
+         {
+             struct CallDepthGuard
+             {
+@@ -625,6 +642,8 @@ namespace ps2x::iop::detail
+             }
+             cpu.gpr[31] = kCallReturnSentinel;
+             const uint32_t count = runCpu(cpu, budget);
++            if (returned)
++                *returned = cpu.pc == kCallReturnSentinel;
+             if (probe)
+             {
+                 entryProbe.returned = cpu.pc == kCallReturnSentinel;
+@@ -763,6 +782,7 @@ namespace ps2x::iop::detail
+             try
+             {
+                 const uint64_t target = totalCycles + cycles;
++                bool dispatchedDiscCall = false;
+                 while (totalCycles < target && rebootWorker != RebootWorker::Failed)
+                 {
+                     advanceSpu2();
+@@ -771,6 +791,21 @@ namespace ps2x::iop::detail
+                     if (rebootWorker == RebootWorker::Failed)
+                         break;
+                     timrman.serviceDue(totalCycles, *this);
++                    // A handler waiting in IOP code can recursively run cycles. Leave its RPC queue alone.
++                    if (!activeCpu && !dispatchedDiscCall)
++                    {
++                        if (const auto call = rpc.takeReadyDiscCall())
++                        {
++                            dispatchedDiscCall = true;
++                            bool returned = false;
++                            const uint32_t result = callFunction(call->serverFunction, call->function, call->buffer,
++                                                                 static_cast<uint32_t>(call->input.size()), 0u, call->gp,
++                                                                 kMaxCallInstructions, false, &returned);
++                            if (returned)
++                                rpc.completeDiscCall(*call, result);
++                            continue;
++                        }
++                    }
+                     IopThread *next = kernel.beginNextReady(totalCycles);
+                     if (!next)
+                     {
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index 935de07d1da1abc52cf6249c92087e9deb8e95e9..c320f6a6127d446e9e0c21878dce470639b41519 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -20,6 +20,9 @@ namespace ps2x::iop::detail
+         constexpr uint32_t kIopHeapSid = 0x80000003u;
+         constexpr uint32_t kCdvdInitSid = 0x80000592u;
+         constexpr uint32_t kCdvdScmdSid = 0x80000593u;
++        constexpr uint32_t kRpcEnd = 0x80000008u;
++        constexpr uint32_t kRpcCall = 0x8000000Au;
++        constexpr uint32_t kRpcPacketSize = 64u;
+     }
+ 
+     IopRpcBridge::IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept
+@@ -31,6 +34,7 @@ namespace ps2x::iop::detail
+     void IopRpcBridge::reset()
+     {
+         m_servers.clear();
++        m_discCalls.clear();
+         m_nextDmaId = 1u;
+         m_sifCommandAddress = 0u;
+         m_eeSifReceiveAddress = 0u;
+@@ -269,6 +273,7 @@ namespace ps2x::iop::detail
+             server.callbackBuffer = m_memory.read32(stackPointer + 20u);
+             server.queue = m_memory.read32(stackPointer + 24u);
+             server.priority = m_kernel.currentPriority();
++            server.registration = m_nextRegistration++;
+             m_servers[server.sid] = server;
+             if (server.serverData != 0u)
+             {
+@@ -427,10 +432,7 @@ namespace ps2x::iop::detail
+     {
+         constexpr uint32_t kInitCmd = 0x80000002u;
+         constexpr uint32_t kSetSreg = 0x80000001u;
+-        constexpr uint32_t kRpcEnd = 0x80000008u;
+         constexpr uint32_t kRpcBind = 0x80000009u;
+-        constexpr uint32_t kRpcCall = 0x8000000Au;
+-        constexpr uint32_t kRpcPacketSize = 64u;
+         constexpr uint32_t kResetPacketSize = 0x68u;
+         if (transfer.kind != SifTransferKind::SetDma || transfer.phase != SifTransferPhase::AfterCopy ||
+             m_sifCommandAddress == 0u || IopMemory::physicalAddress(transfer.destinationAddress) != m_sifCommandAddress ||
+@@ -481,9 +483,39 @@ namespace ps2x::iop::detail
+                 const uint32_t receiveSize = command[11];
+                 const uint32_t sendSize = command[9];
+                 // SifRpcCallPkt's rmode=1 requests RPC_END after the data DMA.
+-                if (receive == 0u || command[12] != 1u || (command[0] >> 8u) != sendSize)
++                if ((receive == 0u && receiveSize != 0u) || command[12] != 1u || (command[0] >> 8u) != sendSize)
+                     return;
+ 
++                const auto disc = std::find_if(m_servers.begin(), m_servers.end(), [&](const auto &entry)
++                {
++                    const auto &server = entry.second;
++                    return !server.coldBoot && server.serverData != 0u && server.serverData == command[13];
++                });
++                if (disc != m_servers.end())
++                {
++                    const auto &server = disc->second;
++                    if (server.function == 0u || (server.function & 3u) != 0u ||
++                        !m_memory.ownsRamRange(server.function, 4u) || receiveSize > 0xFFFFFFu)
++                        return;
++                    // The SDK places the input descriptor immediately before the command in the same DMA list.
++                    if (sendSize != 0u &&
++                        (server.buffer == 0u || command[1] != server.buffer ||
++                         IopMemory::physicalAddress(transfer.precedingIopWrite.address) != IopMemory::physicalAddress(server.buffer) ||
++                         transfer.precedingIopWrite.size != sendSize || !m_memory.ownsRamRange(server.buffer, sendSize)))
++                        return;
++                    DiscCall call{server.sid, server.registration, server.function, server.gp, server.buffer,
++                                  command[8], command[5], command[7], {receive, receiveSize}, {}};
++                    if (sendSize != 0u)
++                    {
++                        const auto *input = m_memory.ram().data() + IopMemory::physicalAddress(server.buffer);
++                        call.input.assign(input, input + sendSize);
++                    }
++                    m_discCalls.push_back(std::move(call));
++                    return;
++                }
++
++                if (receive == 0u)
++                    return;
+                 const auto scmd = m_servers.find(kCdvdScmdSid);
+                 if (scmd != m_servers.end() && scmd->second.coldBoot && command[13] == scmd->second.serverData)
+                 {
+@@ -561,6 +593,46 @@ namespace ps2x::iop::detail
+         }
+     }
+ 
++    std::optional<IopRpcBridge::DiscCall> IopRpcBridge::takeReadyDiscCall()
++    {
++        if (m_kernel.hasCriticalSectionInProgress())
++            return std::nullopt;
++        while (!m_discCalls.empty())
++        {
++            const auto &pending = m_discCalls.front();
++            const auto server = m_servers.find(pending.sid);
++            if (server != m_servers.end() && server->second.registration == pending.registration)
++            {
++                const int priority = server->second.priority;
++                if (priority >= 0 && m_kernel.hasReadyAtOrAbove(priority))
++                    return std::nullopt;
++                auto call = std::move(m_discCalls.front());
++                m_discCalls.pop_front();
++                // The shared server buffer may have been written by a later DMA.
++                if (!call.input.empty() && !m_memory.writeRam(call.buffer, call.input.data(), call.input.size()))
++                    return std::nullopt;
++                return call;
++            }
++            m_discCalls.pop_front();
++        }
++        return std::nullopt;
++    }
++
++    void IopRpcBridge::completeDiscCall(const DiscCall &call, uint32_t result)
++    {
++        const uint32_t bytes = result != 0u ? call.receive.size : 0u;
++        if (m_eeSifReceiveAddress == 0u ||
++            (bytes != 0u && (!m_memory.ownsRamRange(result, bytes) ||
++                            !m_host.writeGuest(call.receive.address,
++                                               m_memory.ram().data() + IopMemory::physicalAddress(result), bytes))))
++            return;
++        const std::array<uint32_t, kRpcPacketSize / sizeof(uint32_t)> reply{
++            kRpcPacketSize | (bytes << 8u), bytes != 0u ? call.receive.address : 0u,
++            kRpcEnd, 0u, 0u, call.requestPacket, 0u, call.client, kRpcCall};
++        if (m_host.writeGuest(m_eeSifReceiveAddress, reply.data(), sizeof(reply)))
++            m_host.raiseEeSif0();
++    }
++
+     void IopRpcBridge::removeServersInRange(uint32_t base, uint32_t size)
+     {
+         for (auto server = m_servers.begin(); server != m_servers.end();)
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index e3f4faa6e1289e4724cbe9156d91f709465de47b..699c3616bb9bcfe90717187df8d3cdd8b0abed1c 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -4,8 +4,10 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <deque>
+ #include <optional>
+ #include <unordered_map>
++#include <vector>
+ 
+ namespace ps2x::iop
+ {
+@@ -61,6 +63,21 @@ namespace ps2x::iop::detail
+         void clearSifMainFlags(uint32_t mask);
+         void setSifSubFlags(uint32_t mask);
+         void onSifTransfer(const SifTransfer &transfer, IopCdvd &cdvd);
++        struct DiscCall
++        {
++            uint32_t sid;
++            uint64_t registration;
++            uint32_t serverFunction;
++            uint32_t gp;
++            uint32_t buffer;
++            uint32_t function;
++            uint32_t requestPacket;
++            uint32_t client;
++            GuestBuffer receive;
++            std::vector<uint8_t> input;
++        };
++        [[nodiscard]] std::optional<DiscCall> takeReadyDiscCall();
++        void completeDiscCall(const DiscCall &call, uint32_t result);
+         [[nodiscard]] std::optional<std::string> takeRebootPilotRequest();
+         void removeServersInRange(uint32_t base, uint32_t size);
+ 
+@@ -83,6 +100,7 @@ namespace ps2x::iop::detail
+             uint32_t callbackBuffer = 0;
+             uint32_t queue = 0;
+             int priority = -1;
++            uint64_t registration = 0;
+             bool coldBoot = false;
+             std::optional<uint32_t> coldScmdResult;
+         };
+@@ -91,6 +109,8 @@ namespace ps2x::iop::detail
+         IopMemory &m_memory;
+         IopKernel &m_kernel;
+         std::unordered_map<uint32_t, RpcServer> m_servers;
++        std::deque<DiscCall> m_discCalls;
++        uint64_t m_nextRegistration = 1u;
+         uint32_t m_nextDmaId = 1u;
+         uint32_t m_sifCommandAddress = 0u;
+         uint32_t m_eeSifReceiveAddress = 0u;
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+index c8e6bb73884cc6ef550dad964bd97090b38581bb..2363da4fdb9cc0c24d4c4400bb138197f60ec59d 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+@@ -776,12 +776,16 @@ namespace ps2_stubs
+                 }
+                 if (runtime)
+                 {
++                    const ps2x::iop::GuestBuffer preceding = i == 0u
++                        ? ps2x::iop::GuestBuffer{}
++                        : ps2x::iop::GuestBuffer{pending[i - 1u].dest, static_cast<uint32_t>(pending[i - 1u].size)};
+                     PS2IopTransport::notifyTransfer(runtime, rdram, {
+                                                                         ps2x::iop::SifTransferKind::SetDma,
+                                                                         ps2x::iop::SifTransferPhase::AfterCopy,
+                                                                         xfer.src,
+                                                                         xfer.dest,
+                                                                         static_cast<uint32_t>(xfer.size),
++                                                                        preceding,
+                                                                     });
+                 }
+             }
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index 6a8c2077f186489c79ec6bb93a124bff3f023b83..1dcf0aace179638326bf75471058440922cab107 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -537,6 +537,11 @@ void PS2IopHostAdapter::clearSifMainFlags(uint32_t mask)
+     ps2_stubs::clearSifMainFlags(mask);
+ }
+ 
++void PS2IopHostAdapter::raiseEeSif0()
++{
++    m_runtime.eeScheduler().dispatchIrq(true, 5u);
++}
++
+ void PS2IopHostAdapter::log(ps2x::iop::LogLevel level, std::string_view message)
+ {
+     const char *prefix = "[ps2xIOP]";
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
+index 3399d9a967715f72253499a0a49be34530a26d42..f5b741ebe0a9bb0797b19377462524a3491e5421 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.h
++++ b/ps2xRuntime/src/lib/ps2_iop_host.h
+@@ -88,6 +88,7 @@ public:
+     void setSifSubFlags(uint32_t mask) override;
+     uint32_t readSifFlags(uint32_t reg) const override;
+     void clearSifMainFlags(uint32_t mask) override;
++    void raiseEeSif0() override;
+ 
+     void log(ps2x::iop::LogLevel level, std::string_view message) override;
+ 
+diff --git a/ps2xTest/src/ps2_sif_dma_tests.cpp b/ps2xTest/src/ps2_sif_dma_tests.cpp
+index 9c2bc459faa80c02795321d666fec94e2913aa01..ac2d05d9e7d71374ccb4636d77da909bbd801d0a 100644
+--- a/ps2xTest/src/ps2_sif_dma_tests.cpp
++++ b/ps2xTest/src/ps2_sif_dma_tests.cpp
+@@ -7,6 +7,7 @@
+ #include "Kernel/Stubs/SIF.h"
+ #include "runtime/ee_scheduler.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <cstdint>
+ #include <cstring>
+@@ -403,6 +404,178 @@ void register_ps2_sif_dma_tests()
+                      "the EE SIF0 handler must receive SET_SREG(RPCINIT, 1)");
+         });
+ 
++        tc.Run("Physical SIF RPC CALL runs after SetDma and raises SIF0 after its payload", [](TestCase &t)
++        {
++            TestEnv env;
++            t.IsTrue(env.runtime.memory().initialize(), "initialize the EE RAM used by deferred IOP work");
++            uint8_t *rdram = env.runtime.memory().getRDRAM();
++            constexpr uint32_t kIrx = 0x00180000u;
++            constexpr uint32_t kServer = 0x100C0u;
++            constexpr uint32_t kBuffer = 0x10140u;
++            constexpr uint32_t kResult = 0x10180u;
++            constexpr uint32_t kPacket = 0x20480u;
++            constexpr uint32_t kRequest = 0x20020480u;
++            constexpr uint32_t kMailbox = 0x20800u;
++            constexpr uint32_t kPayload = 0x20900u;
++            constexpr uint32_t kClient = 0x20A00u;
++            constexpr uint32_t kInput = 0x20B00u;
++            constexpr uint32_t kObserved = 0x20C00u;
++            constexpr uint32_t kCall = 0x8000000Au;
++            constexpr uint32_t kEnd = 0x80000008u;
++            constexpr std::array<uint32_t, 7> expected{1u, 7u, kBuffer, 4u, 0u, 0x1234u, 0xABCDu};
++
++            // ELF32/MIPS with one load segment at 0x10000. The entry registers
++            // a guest handler (sifcmd:17) with a distinguishable GP.
++            const std::array<uint32_t, 21> elf{
++                0x464C457Fu, 0x00010101u, 0u, 0u, 0x00080002u, 1u, 0x10000u, 52u, 0u, 0u,
++                0x00200034u, 1u, 0u, 1u, 0x100u, 0x10000u, 0x10000u, 0xA4u, 0x1A0u, 5u, 4u};
++            const std::array<uint32_t, 16> entry{
++                0x27BDFFE0u, 0xAFBF001Cu, 0x3C040001u, 0x348400C0u, // a0 = server
++                0x3C058000u, 0x34A50592u, 0x3C060001u, 0x34C60040u, // sid, callback address
++                0x3C070001u, 0x34E70140u,                             // a3 = server buffer
++                0x0C004025u, 0x241C1234u,                             // register; set GP in delay slot
++                0x8FBF001Cu, 0x00001021u, 0x03E00008u, 0x27BD0020u};  // return resident
++            const std::array<uint32_t, 13> handler{
++                0x3C020001u, 0x34420180u, 0x8C480000u, 0x25080001u, // v0 = result; count++
++                0xAC480000u, 0xAC440004u, 0xAC450008u, 0xAC46000Cu, // count, a0, a1, a2
++                0xAC470010u, 0xAC5C0014u, 0x8CA80000u, 0x03E00008u, // a3, GP, load input
++                0xAC480018u};                                       // store input in delay slot
++            const std::array<uint32_t, 9> sifcmd{
++                0x41E00000u, 0u, 0x101u, 0x63666973u, 0x0000646Du, 0x03E00008u, 0x24000011u, 0u, 0u};
++            const auto loadServer = [&]()
++            {
++                std::array<uint8_t, 0x1A4> image{};
++                std::memcpy(image.data(), elf.data(), sizeof(elf));
++                std::memcpy(image.data() + 0x100u, entry.data(), sizeof(entry));
++                std::memcpy(image.data() + 0x140u, handler.data(), sizeof(handler));
++                std::memcpy(image.data() + 0x180u, sifcmd.data(), sizeof(sifcmd));
++                return env.runtime.writeIopMemory(kIrx, image.data(), image.size()) &&
++                       env.runtime.loadIopModuleBuffer(kIrx).moduleId > 0 &&
++                       env.runtime.iopDebugSnapshot().emulatorRpcServers == 1u;
++            };
++            const auto submit = [&](uint32_t mailbox, const auto &packet, uint32_t inputDest = 0u)
++            {
++                std::memcpy(rdram + kPacket, packet.data(), sizeof(packet));
++                const std::array<Ps2SifDmaTransfer, 2> dma{{
++                    {kInput, inputDest, 4, 0}, {kPacket, mailbox, static_cast<int32_t>(sizeof(packet)), 0x44}}};
++                std::memcpy(rdram + kSchedulerSifDmaDescAddr, dma.data(), sizeof(dma));
++                setRegU32(env.ctx, 4, kSchedulerSifDmaDescAddr + (inputDest ? 0u : sizeof(Ps2SifDmaTransfer)));
++                setRegU32(env.ctx, 5, inputDest ? 2u : 1u);
++                ps2_stubs::sceSifSetDma(rdram, &env.ctx, &env.runtime);
++                t.IsTrue(getRegS32(env.ctx, 2) > 0, "the physical DMA must succeed");
++            };
++            const auto initializeMailbox = [&]()
++            {
++                setRegU32(env.ctx, 4, 2u);
++                ps2_stubs::sceSifGetReg(rdram, &env.ctx, &env.runtime);
++                const uint32_t mailbox = ::getRegU32(&env.ctx, 2);
++                submit(mailbox, std::array<uint32_t, 5>{20u, 0u, 0x80000002u, 0u, kMailbox});
++                return mailbox;
++            };
++            const auto dispatchCount = [&]()
++            {
++                uint32_t count = 0;
++                t.IsTrue(env.runtime.readIopMemory(kResult, &count, sizeof(count)), "read IOP execution counter");
++                return count;
++            };
++            t.IsTrue(loadServer(), "the test module must register its real guest handler");
++            const uint32_t mailbox = initializeMailbox();
++            const std::array<uint32_t, 16> call{0x440u, kBuffer, kCall, 0u, 6u, kRequest, 2u, kClient,
++                                                7u, 4u, kPayload, sizeof(expected), 1u, kServer};
++            writeGuestU32(rdram, kInput, expected.back());
++            submit(mailbox, call, kBuffer + 4u);
++            env.runtime.eeScheduler().accountCycles(64u);
++            t.Equals(dispatchCount(), 0u, "a CALL without a matching input transfer must be ignored");
++            submit(mailbox, call, kBuffer);
++            t.Equals(dispatchCount(), 0u, "SetDma must not invoke the handler");
++            t.Equals(readGuestU32(rdram, kMailbox + 8u), 0u, "SetDma must not write RPC_END");
++            t.Equals(readGuestU32(rdram, kPayload), 0u, "SetDma must not write the result");
++            const uint32_t overwritten = 0xFEEDu;
++            t.IsTrue(env.runtime.writeIopMemory(kBuffer, &overwritten, sizeof(overwritten)), "overwrite the DMA buffer");
++            writeGuestU32(rdram, kInput, 0u);
++
++            env.runtime.registerFunction(kSchedulerSifDmaEntryPc, [](uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
++            {
++                runtime->eeScheduler().addIrqHandler(true, 5u, kSchedulerSifDmaHandlerPc, true, 0u, 0u, 0u);
++                runtime->eeScheduler().accountCycles(64u);
++                ctx->pc = kSchedulerSifDmaResumePc;
++            });
++            env.runtime.registerFunction(kSchedulerSifDmaResumePc, schedulerSifDmaResume);
++            env.runtime.registerFunction(kSchedulerSifDmaHandlerPc, [](uint8_t *ram, R5900Context *ctx, PS2Runtime *)
++            {
++                std::array<uint32_t, 7> result{};
++                std::memcpy(result.data(), ram + kPayload, sizeof(result));
++                if (::getRegU32(ctx, 4) == 5u && result == expected &&
++                    readGuestU32(ram, kMailbox) == (64u | (sizeof(result) << 8u)) &&
++                    readGuestU32(ram, kMailbox + 4u) == kPayload &&
++                    readGuestU32(ram, kMailbox + 8u) == kEnd &&
++                    readGuestU32(ram, kMailbox + 20u) == kRequest &&
++                    readGuestU32(ram, kMailbox + 28u) == kClient &&
++                    readGuestU32(ram, kMailbox + 32u) == kCall)
++                    writeGuestU32(ram, kObserved, readGuestU32(ram, kObserved) + 1u);
++                ctx->pc = 0u;
++            });
++            R5900Context mainContext{};
++            mainContext.pc = kSchedulerSifDmaEntryPc;
++            env.runtime.eeScheduler().reset(rdram, mainContext);
++            env.runtime.eeScheduler().run();
++            env.runtime.eeScheduler().accountCycles(64u);
++            t.Equals(dispatchCount(), 1u, "guest handler runs exactly once");
++            t.Equals(readGuestU32(rdram, kObserved), 1u, "fresh SIF0 sees the payload and echoed RPC_END together");
++
++            std::memset(rdram + kMailbox, 0, 64);
++            submit(mailbox, call, kBuffer);
++            ps2_stubs::sceSifRebootIop(rdram, &env.ctx, &env.runtime);
++            t.IsTrue(loadServer(), "the same server can register after IOP reset");
++            initializeMailbox();
++            env.runtime.eeScheduler().accountCycles(64u);
++            t.Equals(dispatchCount(), 0u, "reset discards an undispatched CALL");
++            t.Equals(readGuestU32(rdram, kMailbox + 8u), 0u, "discarded work cannot publish an RPC_END");
++        });
++
++        tc.Run("sceCdSC version uses the registered provider and preserves the cold fallback", [](TestCase &t)
++        {
++            TestEnv env;
++            constexpr uint32_t kIrx = 0x00180000u;
++            constexpr uint32_t kResults = 0x10200u;
++            constexpr uint32_t kProviderFunction = 0x100E0u;
++            constexpr uint32_t kProviderVersion = 0x231u;
++            const std::array<uint32_t, 21> elf{
++                0x464C457Fu, 0x00010101u, 0u, 0u, 0x00080002u, 1u, 0x10000u, 52u, 0u, 0u,
++                0x00200034u, 1u, 0u, 1u, 0x100u, 0x10000u, 0x10000u, 0x1E4u, 0x210u, 5u, 4u};
++            const std::array<uint32_t, 17> entry{
++                0x27BDFFF0u, 0xAFBF000Cu,
++                0x0C004025u, 0x2404FFF7u, // sceCdSC(-9) before a provider is registered
++                0x3C080001u, 0xAD020200u,
++                0x3C040001u, 0x0C004031u, 0x34840100u, // RegisterLibraryEntries(0x10100)
++                0x0C004025u, 0x2404FFF7u, // sceCdSC(-9) with the provider
++                0x3C080001u, 0xAD020204u,
++                0x8FBF000Cu, 0x00001021u, 0x03E00008u, 0x27BD0010u};
++            const std::array<uint32_t, 9> cdvdImport{
++                0x41E00000u, 0u, 0x101u, 0x64766463u, 0x006E616Du, 0x03E00008u, 0x24000032u, 0u, 0u};
++            const std::array<uint32_t, 9> loadcoreImport{
++                0x41E00000u, 0u, 0x101u, 0x64616F6Cu, 0x65726F63u, 0x03E00008u, 0x24000006u, 0u, 0u};
++            const std::array<uint32_t, 2> provider{0x03E00008u, 0x24020000u | kProviderVersion};
++            std::array<uint32_t, 57> cdvdExport{0x41C00000u, 0u, 0x101u, 0x64766463u, 0x006E616Du};
++            std::fill_n(cdvdExport.begin() + 5, 51, kProviderFunction);
++
++            std::array<uint8_t, 0x2E4> image{};
++            std::memcpy(image.data(), elf.data(), sizeof(elf));
++            std::memcpy(image.data() + 0x100u, entry.data(), sizeof(entry));
++            std::memcpy(image.data() + 0x180u, cdvdImport.data(), sizeof(cdvdImport));
++            std::memcpy(image.data() + 0x1B0u, loadcoreImport.data(), sizeof(loadcoreImport));
++            std::memcpy(image.data() + 0x1E0u, provider.data(), sizeof(provider));
++            std::memcpy(image.data() + 0x200u, cdvdExport.data(), sizeof(cdvdExport));
++
++            t.IsTrue(env.runtime.writeIopMemory(kIrx, image.data(), image.size()) &&
++                         env.runtime.loadIopModuleBuffer(kIrx).moduleId > 0,
++                     "load the synthetic CDVDMAN provider and run both queries");
++            std::array<uint32_t, 2> results{};
++            t.IsTrue(env.runtime.readIopMemory(kResults, results.data(), sizeof(results)), "read the query results");
++            t.Equals(results[0], 0x226u, "without a provider the existing HLE version is preserved");
++            t.Equals(results[1], kProviderVersion, "the compatible provider export returns its own version");
++        });
++
+         tc.Run("SIF IOP Heap binds at cold boot and misses after IOP reboot", [](TestCase &t)
+         {
+             TestEnv env;
