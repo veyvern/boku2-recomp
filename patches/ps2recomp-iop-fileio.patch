@@ -1,0 +1,402 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 8bd28c247b7791ed586f81e2e6462b62980130db..0e6ef0149d39cc2dd9b71987b141ac3f634e179b 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -791,6 +791,10 @@ namespace ps2x::iop::detail
+                     if (rebootWorker == RebootWorker::Failed)
+                         break;
+                     timrman.serviceDue(totalCycles, *this);
++                    // Nested IOP waits can run FILEIO's worker. Publish its notification only
++                    // from the outer cycle, where the RPC handler has sent its RPC_END.
++                    if (!activeCpu)
++                        rpc.serviceEeSifReplies();
+                     // A handler waiting in IOP code can recursively run cycles. Leave its RPC queue alone.
+                     if (!activeCpu && !dispatchedDiscCall)
+                     {
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index c320f6a6127d446e9e0c21878dce470639b41519..83f3356ba8cff951f6c8d65288b4cd0ae6bdfbf6 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -17,6 +17,8 @@ namespace ps2x::iop::detail
+ {
+     namespace
+     {
++        constexpr uint32_t kFileioSid = 0x80000001u;
++        constexpr uint32_t kFileioCompletion = 0x80000011u;
+         constexpr uint32_t kIopHeapSid = 0x80000003u;
+         constexpr uint32_t kCdvdInitSid = 0x80000592u;
+         constexpr uint32_t kCdvdScmdSid = 0x80000593u;
+@@ -35,6 +37,7 @@ namespace ps2x::iop::detail
+     {
+         m_servers.clear();
+         m_discCalls.clear();
++        m_eeSifReplies.clear();
+         m_nextDmaId = 1u;
+         m_sifCommandAddress = 0u;
+         m_eeSifReceiveAddress = 0u;
+@@ -214,10 +217,10 @@ namespace ps2x::iop::detail
+             const uint32_t packetSize = cpu.gpr[6];
+             const uint32_t extraSource = cpu.gpr[7];
+             const uint32_t stackPointer = cpu.gpr[29];
+-            const uint32_t extraDestination = m_memory.read32(stackPointer + 16u);
+-            const int32_t signedExtraSize = static_cast<int32_t>(m_memory.read32(stackPointer + 20u));
++            const bool fileioToGuest = m_discSif && m_eeSifReceiveAddress != 0u && commandId == kFileioCompletion;
+ 
+             if (packetAddress == 0u || packetSize < kHeaderSize || packetSize > kMaxPacketSize ||
++                (fileioToGuest && !m_memory.ownsRamRange(stackPointer, 24u)) ||
+                 !m_memory.ownsRamRange(packetAddress, packetSize))
+             {
+                 setV0(0u);
+@@ -231,27 +234,45 @@ namespace ps2x::iop::detail
+                 return true;
+             }
+ 
+-            uint32_t extraSize = 0u;
+-            if (signedExtraSize > 0)
++            const uint32_t extraDestination = m_memory.read32(stackPointer + 16u);
++            const int32_t signedExtraSize = static_cast<int32_t>(m_memory.read32(stackPointer + 20u));
++            const uint32_t extraSize = signedExtraSize > 0 ? static_cast<uint32_t>(signedExtraSize) : 0u;
++            const uint32_t sizeWord = packetSize | (extraSize << 8u);
++            std::memcpy(packet.data() + 0u, &sizeWord, sizeof(sizeWord));
++            std::memcpy(packet.data() + 4u, &extraDestination, sizeof(extraDestination));
++            std::memcpy(packet.data() + 8u, &commandId, sizeof(commandId));
++
++            if (fileioToGuest)
+             {
+-                extraSize = static_cast<uint32_t>(signedExtraSize);
+-                if (extraSource == 0u || extraDestination == 0u ||
+-                    !m_memory.ownsRamRange(extraSource, extraSize) ||
+-                    !m_host.writeGuest(extraDestination, m_memory.ram().data() + IopMemory::physicalAddress(extraSource), extraSize))
++                EeSifReply reply{};
++                uint32_t destination = 0u;
++                // shortcut: only the original FILEIO worker's 16-byte command and 32-byte result are verified.
++                if (packetSize != kHeaderSize || extraSize != reply.payload.size() || extraSource == 0u ||
++                    !m_host.normalizeGuestAddress(extraDestination, destination) || destination == 0u ||
++                    (static_cast<uint64_t>(destination) + extraSize > m_eeSifReceiveAddress &&
++                     destination < static_cast<uint64_t>(m_eeSifReceiveAddress) + sizeof(SifPacket)) ||
++                    !m_host.readGuest(m_eeSifReceiveAddress, reply.payload.data(), packetSize) ||
++                    !m_host.readGuest(destination, reply.payload.data(), extraSize) ||
++                    !m_memory.readRam(extraSource, reply.payload.data(), extraSize))
+                 {
+                     setV0(0u);
+                     return true;
+                 }
++                std::memcpy(reply.packet.data(), packet.data(), packetSize);
++                m_eeSifReplies.push_back(reply);
+             }
+-
+-            const uint32_t sizeWord = packetSize | (extraSize << 8u);
+-            std::memcpy(packet.data() + 0u, &sizeWord, sizeof(sizeWord));
+-            std::memcpy(packet.data() + 4u, &extraDestination, sizeof(extraDestination));
+-            std::memcpy(packet.data() + 8u, &commandId, sizeof(commandId));
+-
+-            if (!m_host.sendSifCommand(commandId, packet.data(), packetSize))
++            else
+             {
+-                // A command without an EE handler is still a completed DMA on  real hardware. Only malformed packets fail above.
++                if (extraSize != 0u &&
++                    (extraSource == 0u || extraDestination == 0u ||
++                     !m_memory.ownsRamRange(extraSource, extraSize) ||
++                     !m_host.writeGuest(extraDestination, m_memory.ram().data() + IopMemory::physicalAddress(extraSource), extraSize)))
++                {
++                    setV0(0u);
++                    return true;
++                }
++                // A DMA completes even if the EE doesn't have a handler for the command.
++                (void)m_host.sendSifCommand(commandId, packet.data(), packetSize);
+             }
+ 
+             const uint32_t dmaId = m_nextDmaId++;
+@@ -464,13 +485,16 @@ namespace ps2x::iop::detail
+         if (transfer.size == kRpcPacketSize && m_eeSifReceiveAddress != 0u)
+         {
+             // SifRpcRendPkt: keep the request packet and client pointers verbatim.
+-            std::array<uint32_t, kRpcPacketSize / sizeof(uint32_t)> reply{
++            SifPacket reply{
+                 kRpcPacketSize, 0u, kRpcEnd, 0u, 0u, command[5], 0u, command[7], command[2]};
++            const bool fileioBind = m_discSif && command[8] == kFileioSid;
+             if (command[2] == kRpcBind &&
+-                (command[8] == kIopHeapSid || command[8] == kCdvdInitSid || command[8] == kCdvdScmdSid))
++                (fileioBind || command[8] == kIopHeapSid || command[8] == kCdvdInitSid || command[8] == kCdvdScmdSid))
+             {
+                 const auto server = m_servers.find(command[8]);
+-                if (server != m_servers.end())
++                if (server != m_servers.end() &&
++                    (!fileioBind || (!server->second.coldBoot && server->second.serverData != 0u &&
++                                    m_memory.ownsRamRange(server->second.serverData, 0x30u))))
+                 {
+                     reply[9] = server->second.serverData;
+                     reply[10] = server->second.buffer;
+@@ -565,7 +589,7 @@ namespace ps2x::iop::detail
+             else
+                 return;
+ 
+-            m_host.writeGuest(m_eeSifReceiveAddress, reply.data(), sizeof(reply));
++            sendSifReply(reply);
+             return;
+         }
+ 
+@@ -588,14 +612,49 @@ namespace ps2x::iop::detail
+         {
+             // shortcut: reply at EE RPC init until BIOS IOP startup is scheduled independently.
+             // Pad the command to a DMA quadword; SetDma dispatches SIF0 after this copy.
+-            const std::array<uint32_t, 8> reply{24u, 0u, kSetSreg, 0u, 0u, 1u};
+-            m_host.writeGuest(m_eeSifReceiveAddress, reply.data(), sizeof(reply));
++            sendSifReply(SifPacket{24u, 0u, kSetSreg, 0u, 0u, 1u});
++        }
++    }
++
++    bool IopRpcBridge::eeSifMailboxFree() const
++    {
++        uint8_t packetSize = 0u;
++        // The EE clears the size byte when it takes the command.
++        return m_eeSifReceiveAddress != 0u &&
++               m_host.readGuest(m_eeSifReceiveAddress, &packetSize, sizeof(packetSize)) && packetSize == 0u;
++    }
++
++    void IopRpcBridge::sendSifReply(const SifPacket &packet)
++    {
++        if (m_discSif && (!m_eeSifReplies.empty() || !eeSifMailboxFree()))
++        {
++            m_eeSifReplies.push_back({packet});
++            return;
+         }
++        const uint32_t bytes = ((packet[0] & 0xffu) + 15u) & ~15u;
++        m_host.writeGuest(m_eeSifReceiveAddress, packet.data(), bytes);
++    }
++
++    void IopRpcBridge::serviceEeSifReplies()
++    {
++        if (m_eeSifReplies.empty() || !eeSifMailboxFree())
++            return;
++
++        const auto &reply = m_eeSifReplies.front();
++        const uint32_t bytes = ((reply.packet[0] & 0xffu) + 15u) & ~15u;
++        const bool copied = (reply.packet[2] != kFileioCompletion ||
++                             m_host.writeGuest(reply.packet[1], reply.payload.data(), reply.payload.size())) &&
++                            m_host.writeGuest(m_eeSifReceiveAddress, reply.packet.data(), bytes);
++        m_eeSifReplies.pop_front();
++        if (copied)
++            m_host.raiseEeSif0();
+     }
+ 
+     std::optional<IopRpcBridge::DiscCall> IopRpcBridge::takeReadyDiscCall()
+     {
+-        if (m_kernel.hasCriticalSectionInProgress())
++        if (m_kernel.hasCriticalSectionInProgress() || !m_eeSifReplies.empty())
++            return std::nullopt;
++        if (m_discSif && !m_discCalls.empty() && !eeSifMailboxFree())
+             return std::nullopt;
+         while (!m_discCalls.empty())
+         {
+@@ -622,6 +681,7 @@ namespace ps2x::iop::detail
+     {
+         const uint32_t bytes = result != 0u ? call.receive.size : 0u;
+         if (m_eeSifReceiveAddress == 0u ||
++            (m_discSif && !eeSifMailboxFree()) ||
+             (bytes != 0u && (!m_memory.ownsRamRange(result, bytes) ||
+                             !m_host.writeGuest(call.receive.address,
+                                                m_memory.ram().data() + IopMemory::physicalAddress(result), bytes))))
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 699c3616bb9bcfe90717187df8d3cdd8b0abed1c..b206b6f7bcf5f89cf7f9787b4675fd97fe569dd2 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -2,6 +2,7 @@
+ 
+ #include "ps2x/iop/iop_types.h"
+ 
++#include <array>
+ #include <cstddef>
+ #include <cstdint>
+ #include <deque>
+@@ -78,6 +79,7 @@ namespace ps2x::iop::detail
+         };
+         [[nodiscard]] std::optional<DiscCall> takeReadyDiscCall();
+         void completeDiscCall(const DiscCall &call, uint32_t result);
++        void serviceEeSifReplies();
+         [[nodiscard]] std::optional<std::string> takeRebootPilotRequest();
+         void removeServersInRange(uint32_t base, uint32_t size);
+ 
+@@ -88,6 +90,14 @@ namespace ps2x::iop::detail
+ 
+     private:
+         void registerColdBootServer(uint32_t sid);
++        using SifPacket = std::array<uint32_t, 16>;
++        struct EeSifReply
++        {
++            SifPacket packet;
++            std::array<uint8_t, 32> payload{};
++        };
++        [[nodiscard]] bool eeSifMailboxFree() const;
++        void sendSifReply(const SifPacket &packet);
+ 
+         struct RpcServer
+         {
+@@ -117,5 +127,6 @@ namespace ps2x::iop::detail
+         bool m_sifInitialized = false;
+         bool m_discSif = false;
+         std::optional<std::string> m_rebootPilotRequest;
++        std::deque<EeSifReply> m_eeSifReplies;
+     };
+ }
+diff --git a/ps2xIOP/tests/iop_emulator_tests.cpp b/ps2xIOP/tests/iop_emulator_tests.cpp
+index 483edbef4e7e5c6921c0b6b2e6d017fc683e139e..fad9ae0d69ee687a96ec453d5ca5af92b3e27099 100644
+--- a/ps2xIOP/tests/iop_emulator_tests.cpp
++++ b/ps2xIOP/tests/iop_emulator_tests.cpp
+@@ -1,6 +1,12 @@
+ #include "ps2x/iop/iop_subsystem.h"
++#include "../src/emulator/core/iop_cpu.h"
++#include "../src/emulator/core/iop_kernel.h"
++#include "../src/emulator/core/iop_memory.h"
++#include "../src/emulator/imports/iop_cdvd.h"
++#include "../src/emulator/services/iop_rpc.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <chrono>
+ #include <cstdint>
+ #include <cstring>
+@@ -14,7 +20,7 @@ namespace
+ {
+     using namespace ps2x::iop;
+ 
+-    class TestHost final : public IopHost
++    class TestHost : public IopHost
+     {
+     public:
+         explicit TestHost(size_t guestBytes = 4096u)
+@@ -78,6 +84,125 @@ namespace
+         std::string cdRoot;
+     };
+ 
++    class FileioTestHost final : public TestHost
++    {
++    public:
++        static constexpr uint32_t mailbox = 0x200u;
++
++        uint32_t readSifFlags(uint32_t) const override { return 0x20000u; }
++        void raiseEeSif0() override
++        {
++            std::array<uint32_t, 3> header{};
++            (void)readGuest(mailbox, header.data(), sizeof(header));
++            uint32_t data = 0u;
++            if (header[1] != 0u)
++                (void)readGuest(header[1], &data, sizeof(data));
++            sifCompletions.push_back({header[2], data});
++        }
++        bool sendSifCommand(uint32_t, const void *, size_t) override
++        {
++            ++hostCommands;
++            return true;
++        }
++
++        std::vector<std::array<uint32_t, 2>> sifCompletions;
++        unsigned hostCommands = 0u;
++    };
++
++    bool fileioTransport()
++    {
++        using namespace ps2x::iop::detail;
++        constexpr uint32_t mailbox = FileioTestHost::mailbox, input = 0x1000u, descriptor = 0x1100u;
++        constexpr uint32_t ack = 0x400u, payload = 0x420u, command = 0x80000011u;
++        FileioTestHost host;
++        IopMemory memory;
++        IopKernel kernel(memory);
++        IopCdvd cdvd(host, memory, kernel);
++        IopRpcBridge rpc(host, memory, kernel);
++        if (!memory.zeroRam(input, 0x500u))
++            return false;
++        const auto submit = [&](const auto &packet)
++        {
++            (void)memory.writeRam(input, packet.data(), sizeof(packet));
++            rpc.onSifTransfer({SifTransferKind::SetDma, SifTransferPhase::AfterCopy, 0u, input,
++                               sizeof(packet)}, cdvd);
++        };
++        const auto eeWord = [&](uint32_t address)
++        {
++            uint32_t word = 0u;
++            (void)host.readGuest(address, &word, sizeof(word));
++            return word;
++        };
++        const auto init = [&]
++        {
++            rpc.useDiscSif();
++            (void)rpc.publishCommandAddress(input);
++            submit(std::array<uint32_t, 5>{20u, 0u, 0x80000002u, 0u, mailbox});
++        };
++
++        init();
++        const std::array<uint32_t, 16> bind{64u, 0u, 0x80000009u, 0u, 0u, 0x530u, 0u, 0x540u, 0x80000001u};
++        submit(bind);
++        if (eeWord(mailbox + 8u) != 0x80000008u || eeWord(mailbox + 36u) != 0u)
++            return false;
++        host.zeroGuest(mailbox, 64u);
++
++        IopCpuState cpu{};
++        cpu.gpr[4] = descriptor;
++        cpu.gpr[5] = 0x80000001u;
++        cpu.gpr[6] = 0x1180u;
++        cpu.gpr[7] = 0x1200u;
++        cpu.gpr[29] = 0x1300u;
++        if (!rpc.dispatchSifCmdImport(17u, cpu))
++            return false;
++        submit(bind);
++        if (eeWord(mailbox + 36u) != descriptor || eeWord(mailbox + 40u) != 0x1200u ||
++            eeWord(mailbox + 44u) != 0u)
++            return false;
++        host.zeroGuest(mailbox, 64u);
++        submit(std::array<uint32_t, 16>{64u, 0u, 0x8000000Au, 0u, 0u, 0x530u, 0u, 0x540u,
++                                       0u, 0u, ack, 4u, 1u, descriptor});
++        const auto call = rpc.takeReadyDiscCall();
++        if (!call || call->serverFunction != 0x1180u)
++            return false;
++        memory.write32(0x1400u, 1u);
++        rpc.completeDiscCall(*call, 0x1400u);
++
++        cpu.gpr[4] = command;
++        cpu.gpr[5] = 0x1410u;
++        cpu.gpr[6] = 16u;
++        cpu.gpr[7] = 0x1420u;
++        memory.write32(cpu.gpr[29] + 20u, 32u);
++        memory.write32(cpu.gpr[7], 0xFFFFFFEDu);
++        memory.write32(cpu.gpr[29] + 16u, mailbox + 16u);
++        if (!rpc.dispatchSifCmdImport(12u, cpu) || cpu.gpr[2] != 0u || host.hostCommands != 0u)
++            return false;
++        memory.write32(cpu.gpr[29] + 16u, payload);
++        if (!rpc.dispatchSifCmdImport(12u, cpu) || cpu.gpr[2] == 0u || host.hostCommands != 0u)
++            return false;
++        rpc.serviceEeSifReplies();
++        if (eeWord(payload) != 0u || eeWord(mailbox + 8u) != 0x80000008u || host.sifCompletions.size() != 1u)
++            return false;
++        memory.write32(cpu.gpr[7], 0u); // Worker can free/reuse its DMA source.
++        host.zeroGuest(mailbox, 4u);
++        rpc.serviceEeSifReplies();
++        rpc.serviceEeSifReplies();
++        if (host.sifCompletions != std::vector<std::array<uint32_t, 2>>{{0x80000008u, 1u}, {command, 0xFFFFFFEDu}} ||
++            eeWord(mailbox) != 0x2010u || eeWord(ack) != 1u)
++            return false;
++
++        if (!rpc.dispatchSifCmdImport(12u, cpu) || cpu.gpr[2] == 0u)
++            return false;
++        rpc.reset();
++        host.zeroGuest(mailbox, 64u);
++        init();
++        rpc.serviceEeSifReplies();
++        if (host.sifCompletions.size() != 2u || eeWord(mailbox) != 0u)
++            return false;
++        rpc.reset();
++        return rpc.dispatchSifCmdImport(12u, cpu) && cpu.gpr[2] != 0u && host.hostCommands == 1u;
++    }
++
+ #pragma pack(push, 1)
+     struct ElfHeader
+     {
+@@ -1133,6 +1258,8 @@ namespace
+ 
+ int main()
+ {
++    if (!expect(fileioTransport(), "FILEIO must bind the registered server and deliver its worker result after RPC_END"))
++        return 1;
+     TestHost host(0x20000u);
+     IopSubsystem iop(host);
+ 
