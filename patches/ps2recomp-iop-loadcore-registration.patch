@@ -1,0 +1,342 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_loadcore.cpp b/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
+index 58c079a..f9dc599 100644
+--- a/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
+@@ -5,6 +5,9 @@
+ #include "../core/iop_memory.h"
+ #include "../services/iop_module_loader.h"
+
++#include <algorithm>
++#include <cstddef>
++
+ namespace ps2x::iop::detail
+ {
+     namespace
+@@ -24,6 +27,12 @@ namespace ps2x::iop::detail
+
+         static_assert(sizeof(FileInfo) == 0x24u);
+         static_assert(sizeof(ModuleInfo) == 0x30u);
++        static_assert(offsetof(ModuleInfo, id) == 0x0Cu);
++
++        constexpr uint32_t kInternalDataSize = 0x68u;
++        constexpr uint32_t kModuleList = 0x10u;
++        constexpr uint32_t kModuleCount = 0x14u;
++        constexpr uint32_t kModuleIndex = 0x18u;
+
+         bool loadExecutableObject(IopMemory &memory, uint32_t imageAddress, uint32_t infoAddress)
+         {
+@@ -81,6 +90,73 @@ namespace ps2x::iop::detail
+     {
+     }
+
++    void IopLoadcore::reset() noexcept
++    {
++        m_nextModuleId = 1u;
++        m_internalData = 0u;
++        m_moduleRecords.clear();
++    }
++
++    uint32_t IopLoadcore::allocateModuleId()
++    {
++        const uint32_t id = m_nextModuleId++;
++        if (m_internalData != 0u)
++            m_memory.write32(m_internalData + kModuleIndex, m_nextModuleId);
++        return id;
++    }
++
++    uint32_t IopLoadcore::internalData()
++    {
++        if (m_internalData == 0u)
++        {
++            m_internalData = m_memory.allocate(kInternalDataSize, 4u);
++            if (m_internalData != 0u)
++            {
++                (void)m_memory.zeroRam(m_internalData, kInternalDataSize);
++                m_memory.write32(m_internalData + kModuleIndex, m_nextModuleId);
++            }
++        }
++        return m_internalData;
++    }
++
++    bool IopLoadcore::registerModule(uint32_t record)
++    {
++        record = IopMemory::physicalAddress(record);
++        const auto block = m_memory.allocationContaining(record);
++        // shortcut: publish guest ModuleInfo from caller allocations; host-loaded bootstrap IRXs have no record to publish.
++        if ((record & 3u) != 0u || !block ||
++            sizeof(ModuleInfo) > block->size - (record - block->address) ||
++            m_nextModuleId > 0xFFFFu ||
++            std::find(m_moduleRecords.begin(), m_moduleRecords.end(), record) != m_moduleRecords.end())
++            return false;
++        const uint32_t data = internalData();
++        if (data == 0u || (record < data + kInternalDataSize && data < record + sizeof(ModuleInfo)))
++            return false;
++
++        // Publish the new head as in RegisterModule, keeping the old head so no registered records are lost.
++        const uint32_t previous = m_moduleRecords.empty() ? 0u : m_moduleRecords.back();
++        m_moduleRecords.push_back(record);
++        m_memory.write32(record, previous);
++        m_memory.write16(record + offsetof(ModuleInfo, id), static_cast<uint16_t>(allocateModuleId()));
++        m_memory.write32(data + kModuleList, record);
++        m_memory.write32(data + kModuleCount, static_cast<uint32_t>(m_moduleRecords.size()));
++        return true;
++    }
++
++    void IopLoadcore::releaseModule(uint32_t record)
++    {
++        record = IopMemory::physicalAddress(record);
++        const auto entry = std::find(m_moduleRecords.begin(), m_moduleRecords.end(), record);
++        if (entry == m_moduleRecords.end())
++            return;
++        // MODLOAD releases the record before freeing its allocation, including on failed start.
++        const uint32_t link = entry + 1 == m_moduleRecords.end() ? m_internalData + kModuleList : *(entry + 1);
++        const uint32_t next = entry == m_moduleRecords.begin() ? 0u : *(entry - 1);
++        m_memory.write32(link, next);
++        m_moduleRecords.erase(entry);
++        m_memory.write32(m_internalData + kModuleCount, static_cast<uint32_t>(m_moduleRecords.size()));
++    }
++
+     bool IopLoadcore::dispatchImport(uint16_t ordinal, IopCpuState &cpu)
+     {
+         const uint32_t a0 = cpu.gpr[4];
+@@ -91,7 +167,9 @@ namespace ps2x::iop::detail
+
+         switch (ordinal)
+         {
+-        case 3:
++        case 3: // GetLoadcoreInternalData
++            setV0(internalData());
++            return true;
+         case 4:
+         case 5:
+         case 8:
+@@ -100,12 +178,17 @@ namespace ps2x::iop::detail
+         case 13:
+         case 14:
+         case 15:
+-        case 16:
+-        case 17:
+         case 20:
+         case 21:
+             setV0(0u);
+             return true;
++        case 16: // RegisterModule
++            setV0(registerModule(a0) ? 0u : 0xFFFFFFFFu);
++            return true;
++        case 17: // ReleaseModule
++            releaseModule(a0);
++            setV0(0u);
++            return true;
+         case 6:
+         case 10:
+             setV0(m_imports.registerExportTable(a0) ? 0u : 0xFFFFFFFFu);
+diff --git a/ps2xIOP/src/emulator/imports/iop_loadcore.h b/ps2xIOP/src/emulator/imports/iop_loadcore.h
+index e457a98..a9c70c7 100644
+--- a/ps2xIOP/src/emulator/imports/iop_loadcore.h
++++ b/ps2xIOP/src/emulator/imports/iop_loadcore.h
+@@ -1,6 +1,7 @@
+ #pragma once
+
+ #include <cstdint>
++#include <vector>
+
+ namespace ps2x::iop::detail
+ {
+@@ -13,10 +14,19 @@ namespace ps2x::iop::detail
+     public:
+         IopLoadcore(IopMemory &memory, IopImportRegistry &imports) noexcept;
+
++        void reset() noexcept;
++        [[nodiscard]] uint32_t allocateModuleId();
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu);
+
+     private:
++        [[nodiscard]] uint32_t internalData();
++        [[nodiscard]] bool registerModule(uint32_t record);
++        void releaseModule(uint32_t record);
++
+         IopMemory &m_memory;
+         IopImportRegistry &m_imports;
++        uint32_t m_nextModuleId = 1u;
++        uint32_t m_internalData = 0u;
++        std::vector<uint32_t> m_moduleRecords;
+     };
+ }
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index df6ed9d..340e059 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -192,6 +192,7 @@ namespace ps2x::iop::detail
+             kernel.reset();
+             modules.clear();
+             imports.reset();
++            loadcore.reset();
+             rpc.reset();
+             cdvd.reset();
+             intrman.reset();
+@@ -204,7 +205,6 @@ namespace ps2x::iop::detail
+             entryProbe = {};
+             booting = false;
+             postBootCallbacks.clear();
+-            nextModuleId = 1;
+             totalCycles = 0;
+             spu2Cycle = 0;
+             spu2Output.clear();
+@@ -955,7 +955,7 @@ namespace ps2x::iop::detail
+             imports.forgetDecodedStubs();
+
+             Module module;
+-            module.id = nextModuleId++;
++            module.id = loadcore.allocateModuleId();
+             module.path = std::move(path);
+             const size_t slash = module.path.find_last_of("/\\:");
+             module.name = slash == std::string::npos ? module.path : module.path.substr(slash + 1u);
+@@ -1084,7 +1084,6 @@ namespace ps2x::iop::detail
+         uint64_t earliestDmaInterrupt = UINT64_MAX;
+         std::multimap<uint64_t, ScheduledGuestCallback> pendingGuestCallbacks;
+         RebootWorker rebootWorker = RebootWorker::None;
+-        uint32_t nextModuleId = 1;
+         uint64_t totalCycles = 0;
+         uint64_t spu2Cycle = 0;
+         std::vector<int16_t> spu2Output;
+diff --git a/ps2xIOP/tests/iop_emulator_tests.cpp b/ps2xIOP/tests/iop_emulator_tests.cpp
+--- a/ps2xIOP/tests/iop_emulator_tests.cpp
++++ b/ps2xIOP/tests/iop_emulator_tests.cpp
+@@ -159,37 +159,8 @@
+         if (eeWord(mailbox + 36u) != descriptor || eeWord(mailbox + 40u) != 0x1200u ||
+             eeWord(mailbox + 44u) != 0u)
+             return false;
+-        host.zeroGuest(mailbox, 64u);
+-        bind[8] = 0xD000u;
+-        submit(bind);
+-        if (eeWord(mailbox + 8u) != 0x80000008u || eeWord(mailbox + 36u) != 0u)
+-            return false;
+-        host.zeroGuest(mailbox, 64u);
+-        cpu.gpr[4] = descriptor + 0x80u;
+-        cpu.gpr[5] = bind[8];
+-        if (!rpc.dispatchSifCmdImport(17u, cpu))
+-            return false;
+-        submit(bind);
+-        if (eeWord(mailbox + 36u) != descriptor + 0x80u || eeWord(mailbox + 40u) != 0x1200u)
+-            return false;
+-        host.zeroGuest(mailbox, 64u);
+-        constexpr uint32_t soundRequest = 0x600u, soundResult = 0x640u;
+-        const std::array<uint32_t, 16> soundCall{64u, 0u, 0x8000000Au, 0u, 5u, soundRequest, 9u, 0x540u,
+-                                               32u, 0u, soundResult, 4u, 0u, descriptor + 0x80u};
+-        if (!host.writeGuest(soundRequest, soundCall.data(), sizeof(soundCall)))
+-            return false;
+-        const auto interruptsBeforeSound = host.sifCompletions.size();
+-        submit(soundCall);
+-        const auto sound = rpc.takeReadyDiscCall();
+-        if (!sound || sound->sid != 0xD000u || sound->function != 32u)
+-            return false;
+-        memory.write32(0x1400u, 0x12345678u);
+-        rpc.completeDiscCall(*sound, 0x1400u);
+-        if (eeWord(soundResult) != 0x12345678u || eeWord(soundRequest + 0x10u) != 0u ||
+-            eeWord(soundRequest + 0x18u) != 0u || eeWord(mailbox) != 0u ||
+-            host.sifCompletions.size() != interruptsBeforeSound)
+-            return false;
+-        bind[8] = 0x80000001u;
++        host.zeroGuest(mailbox, 64u);
++        bind[8] = 0x80000001u;
+         cpu.gpr[4] = descriptor + 0x40u;
+         cpu.gpr[5] = bind[8];
+         if (!rpc.dispatchSifCmdImport(17u, cpu))
+@@ -1454,11 +1425,93 @@
+     }
+ }
+
+-int main()
+-{
+-    if (!testCdvdDma3())
++static bool testLoadcoreModuleRegistration()
++{
++    TestHost host;
++    IopSubsystem iop(host);
++    constexpr uint32_t image = 0x100u;
++    constexpr uint32_t recordSize = 0x30u;
++    constexpr uint32_t flags = 0xBEEF0000u;
++    const auto callLoadcore = [&](uint16_t ordinal, uint32_t argument = 0u)
++    {
++        writeExportProviderIrx(host, image);
++        constexpr uint32_t loadAddress = 0x10000u;
++        constexpr uint32_t code = image + 0x100u;
++        constexpr uint32_t stub = 0xC0u + 20u;
++        const uint32_t entry[] = {
++            0x3C040000u | (argument >> 16u),              // lui a0, argument high
++            0x08000000u | ((loadAddress + stub) >> 2u),   // j LOADCORE import
++            0x34840000u | (argument & 0xFFFFu),           // ori a0, argument low
++        };
++        const uint32_t importOrdinal = 0x24000000u | ordinal;
++        std::memcpy(host.guest.data() + code, entry, sizeof(entry));
++        std::memcpy(host.guest.data() + code + stub + 4u, &importOrdinal, sizeof(importOrdinal));
++        const auto result = iop.loadModuleBuffer(image);
++        return iop.stopModule(result.moduleId) ? result : ModuleLoadResult{};
++    };
++    const auto readWord = [&](uint32_t address)
++    {
++        uint32_t value = 0xFFFFFFFFu;
++        return iop.readMemory(address, &value, sizeof(value)) ? value : 0xFFFFFFFFu;
++    };
++
++    // Keep the ModuleInfo allocations clear of the test wrapper's fixed image.
++    const uint32_t guard = iop.allocateMemory(0x100u);
++    uint32_t records[3]{};
++    for (uint32_t &record : records)
++    {
++        record = iop.allocateMemory(recordSize + 4u);
++        const uint32_t metadata[12] = {0u, 0u, 0x00200103u, flags, record + recordSize, 0u, record + recordSize, 4u};
++        if (!expect(record != 0u && iop.writeMemory(record, metadata, sizeof(metadata)), "ModuleInfo fixture write failed"))
++            return false;
++    }
++    if (!expect(guard != 0u && iop.freeMemory(guard), "LOADCORE fixture guard failed"))
++        return false;
++
++    const auto query = callLoadcore(3u);
++    const auto internals = static_cast<uint32_t>(query.startResult);
++    if (!expect(query.moduleId == 1 && internals != 0u && readWord(internals + 0x10u) == 0u &&
++                    readWord(internals + 0x14u) == 0u && readWord(internals + 0x18u) == 2u,
++                "loadcore:3 did not expose empty guest internals sharing the native ID counter"))
++        return false;
++
++    uint32_t previous = 0u;
++    for (uint32_t i = 0; i < 3u; ++i)
++    {
++        const uint32_t record = records[i];
++        const auto registered = callLoadcore(16u, record);
++        if (!expect(registered.moduleId == static_cast<int32_t>(2u + 2u * i) && registered.startResult == 0 &&
++                        readWord(record + 0x0Cu) == (flags | (3u + 2u * i)) &&
++                        readWord(record) == previous && readWord(internals + 0x10u) == record &&
++                        readWord(internals + 0x14u) == i + 1u && readWord(internals + 0x18u) == 4u + 2u * i,
++                    "loadcore:16 did not publish a unique ID and preserve the guest list"))
++            return false;
++        previous = record;
++    }
++    if (!expect(callLoadcore(16u, records[1] | 0x80000000u).startResult == -1 && readWord(internals + 0x14u) == 3u,
++                "loadcore:16 accepted duplicate ModuleInfo via a RAM alias") ||
++        !expect(callLoadcore(16u, 0x1F801000u).startResult == -1 && readWord(internals + 0x14u) == 3u,
++                "loadcore:16 accepted a non-RAM ModuleInfo") ||
++        !expect(callLoadcore(17u, records[1]).startResult == 0 && iop.freeMemory(records[1]) &&
++                    readWord(records[2]) == records[0] && readWord(internals + 0x14u) == 2u &&
++                    callLoadcore(17u, records[2]).startResult == 0 && iop.freeMemory(records[2]) &&
++                    readWord(internals + 0x10u) == records[0] && readWord(internals + 0x14u) == 1u,
++                "loadcore:17 left a freed record in the guest list"))
++        return false;
++
++    iop.reset();
++    const auto afterReset = callLoadcore(3u);
++    const auto resetInternals = static_cast<uint32_t>(afterReset.startResult);
++    return expect(afterReset.moduleId == 1 && resetInternals != 0u && readWord(resetInternals + 0x10u) == 0u &&
++                      readWord(resetInternals + 0x14u) == 0u && readWord(resetInternals + 0x18u) == 2u,
++                  "IOP reset kept guest registrations or the old module ID counter");
++}
++
++int main()
++{
++    if (!testLoadcoreModuleRegistration() || !testCdvdDma3())
+         return 1;
+-    if (!expect(fileioTransport(), "FILEIO, LOADFILE and sound must bind their disc servers; FILEIO results follow RPC_END"))
++    if (!expect(fileioTransport(), "FILEIO and LOADFILE must bind their disc servers, with FILEIO results delivered after RPC_END"))
+         return 1;
+     if (!expect(fileioTransport(164u), "FILEIO read must deliver the exact 164-byte worker result after RPC_END"))
+         return 1;

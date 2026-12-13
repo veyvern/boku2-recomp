@@ -289,3 +289,31 @@ In the Windows relink with CPU GS and isolated cards, original SIO2MAN startup r
 Retail `RXSNDDRV.IRX` calls `sceSifRegisterRpc` with SID `0xD000` at text offset `+0xBE0`; its handler is at `+0xC00`. The native driver registered descriptor `0x0005D8E0`, handler `0x000C8990` and buffer `0x000D63E4`. The physical BIND allowlist omitted the SID even with that registration present.
 
 Apply [`ps2recomp-iop-rx-sound-bind.patch`](../patches/ps2recomp-iop-rx-sound-bind.patch) after LOADCORE placement. The regression now checks that an unregistered RX service returns a null descriptor and a registered service binds. All five Windows IOP suites passed. In the existing instrumented Windows replay with isolated cards, the EE received the BIND reply and sent its first 64-byte payload to the original driver buffer. No sound RPC completion or audible output was observed. Evidence: `ps2-loadcore-coordinator-0daa3fb/{sound-baseline,sound-candidate}/stderr.log` and `sound-tests.log`.
+
+### Verified polled RPC completion and module registration
+
+After the RX sound bind patch, apply
+[`ps2recomp-iop-rpc-polled-completion.patch`](../patches/ps2recomp-iop-rpc-polled-completion.patch)
+and then
+[`ps2recomp-iop-loadcore-registration.patch`](../patches/ps2recomp-iop-loadcore-registration.patch).
+The first returns a freed request packet for `rmode=0`, and interrupt-driven calls
+retain RPC_END. The second publishes LOADCORE's module records and ID counter.
+Clean-build after the registration patch because it changes the IOP object layout.
+All five IOP suites passed. A native replay observed original module IDs 15–20
+and all four polled sound completions. Local evidence
+`ps2-loadcore-coordinator-0daa3fb/codex-rx-consumption-20261213/stderr.log:1293–1312`.
+
+### Verified startup path to the first native splash
+
+Apply [the cooked DMA3 read patch](../patches/ps2recomp-iop-cdvd-cooked-read.patch)
+and then [the original startup services patch](../patches/ps2recomp-iop-original-startup-services.patch)
+after the two IOP prerequisites above. On the EE side, apply
+[the boot-priority patch](../patches/ps2recomp-ee-main-thread-boot-priority.patch)
+after RPC packet release, then
+[the alarm preemption patch](../patches/ps2recomp-ee-alarm-preemption.patch).
+Add the [missing translation entry](../ee-entry-seeds.csv) to the function map.
+
+The clean IOP build passed all five suites. A Windows x64 replay with the generated
+thunk reached the visible Sony splash at 640×448 using the CPU GS backend. Colored
+blocks appeared below the splash text. The title menu is still unverified.
+Local replay `ps2-loadcore-coordinator-0daa3fb/coordinator-rx-original-services-visible-20261213-02`.
