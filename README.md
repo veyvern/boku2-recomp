@@ -52,6 +52,6 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 [Related ports and protocol references](notes/related-ports.md) lists source comparisons for the current RPC work and later asset and graphics checks.
 
-1. Verify multi-sector DVD DMA and the first loose IOP module. The [native Windows replay reads `IOPCONF.CNF` byte-for-byte and reaches the `SIO2MAN.IRX` LOADFILE request](notes/native-startup.md#verified-loadfile-bind-and-reply), exposing the first four-sector read.
+1. Verify the first loose IOP module starts. The [native Windows replay delivers all four `SIO2MAN.IRX` DVD sectors byte-for-byte](notes/native-startup.md#verified-four-sector-dvd-transfer), but LOADFILE returns `-201` before the module registers.
 2. On an instrumented PS2 reference, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
 3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.
