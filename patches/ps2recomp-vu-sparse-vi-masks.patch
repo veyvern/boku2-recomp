@@ -1,0 +1,98 @@
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -6,4 +6,5 @@
+
+ #include <algorithm>
++#include <bit>
+ #include <cfenv>
+ #include <cmath>
+@@ -1006,9 +1007,4 @@
+             }
+         }
+-        for (uint32_t reg = 1; reg < m_viReady.size(); ++reg)
+-        {
+-            if ((usage->viRead & (1u << reg)) != 0u)
+-                ready = std::max(ready, m_viReady[reg]);
+-        }
+         for (uint32_t component = 0; component < 4u; ++component)
+         {
+@@ -1016,4 +1012,10 @@
+                 ready = std::max(ready, m_accReady[component]);
+         }
++    }
++
++    for (uint32_t reads = (decoded.upperUsage.viRead | decoded.lowerUsage.viRead) & 0xFFFEu;
++         reads != 0u; reads &= reads - 1u)
++    {
++        ready = std::max(ready, m_viReady[std::countr_zero(reads)]);
+     }
+
+@@ -1064,8 +1066,9 @@
+     }
+
+-    for (uint32_t reg = 1; reg < m_viReady.size(); ++reg)
+-    {
+-        if ((decoded.lowerUsage.viWrite & (1u << reg)) != 0u)
+-            m_viReady[reg] = m_cycle + (decoded.lowerUsage.viLatency != 0u ? decoded.lowerUsage.viLatency : decoded.lowerUsage.latency);
++    for (uint32_t writes = decoded.lowerUsage.viWrite & 0xFFFEu;
++         writes != 0u; writes &= writes - 1u)
++    {
++        m_viReady[std::countr_zero(writes)] = m_cycle +
++            (decoded.lowerUsage.viLatency != 0u ? decoded.lowerUsage.viLatency : decoded.lowerUsage.latency);
+     }
+     for (uint32_t component = 0; component < 4u; ++component)
+@@ -1662,15 +1665,7 @@
+             break;
+
+-        uint8_t writtenVi = 0u;
+-        int32_t oldVi = 0;
+-        for (uint32_t reg = 1; reg < 16u; ++reg)
+-        {
+-            if ((decoded.lowerUsage.viWrite & (1u << reg)) != 0u)
+-            {
+-                writtenVi = static_cast<uint8_t>(reg);
+-                oldVi = m_state.vi[reg];
+-                break;
+-            }
+-        }
++        const uint32_t viWrites = decoded.lowerUsage.viWrite & 0xFFFEu;
++        const auto writtenVi = static_cast<uint8_t>(viWrites != 0u ? std::countr_zero(viWrites) : 0u);
++        const int32_t oldVi = writtenVi != 0u ? m_state.vi[writtenVi] : 0;
+
+         const VfAccess upperWrite = decoded.upperUsage.vfWrite;
+diff --git a/ps2xTest/src/ps2_vu1_tests.cpp b/ps2xTest/src/ps2_vu1_tests.cpp
+--- a/ps2xTest/src/ps2_vu1_tests.cpp
++++ b/ps2xTest/src/ps2_vu1_tests.cpp
+@@ -666,4 +666,31 @@
+         });
+
++        tc.Run("VI reads wait for both lower and upper register indices", [](TestCase &t)
++        {
++            for (bool reverse : {false, true})
++            {
++                Vu1Fixture fx;
++                t.IsTrue(fx.initialize(), "VU1 fixture should initialize");
++
++                const uint8_t first = reverse ? 15u : 2u;
++                const uint8_t second = reverse ? 2u : 15u;
++                const uint32_t words[4]{23u, 0u, 0u, 0u};
++                std::memcpy(fx.data, words, sizeof(words));
++                writeVuInstructionPair(fx.code, 0u, makeVuIlw(0x8u, first, 0u, 0), kVuUpperNop);
++                writeVuInstructionPair(fx.code, 8u, makeVuIlw(0x8u, second, 0u, 0), kVuUpperNop);
++                writeVuInstructionPair(fx.code, 16u, makeVuLowerDirect(0x30u, 15u, 2u, 3u), kVuUpperNop);
++
++                VU1Interpreter vu1;
++                vu1.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE,
++                            fx.gs, &fx.mem, 0u, 0u, 0u, 5u);
++                t.Equals(vu1.state().pc, 16u, "IADD must wait through the split budget");
++                t.Equals(vu1.state().vi[3], 0, "IADD must wait for the later load");
++
++                vu1.resume(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE,
++                           fx.gs, &fx.mem, 0u, 0u, 1u);
++                t.Equals(vu1.state().vi[3], 46, "IADD must consume both loaded values");
++            }
++        });
++
+         tc.Run("DIV and SQRT update the Q register from selected vector components", [](TestCase &t)
+         {

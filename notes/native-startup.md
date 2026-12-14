@@ -500,3 +500,25 @@ Fields 750, 753, and 2160 matched in GS registers, RGBA, and VRAM. At
 field 2251, the corrected replay shows the character on the wooded path.
 Post-fade reference parity and smooth audio remain unverified. Local replay
 `coordinator-postfade-vu-live-jump-20261214`.
+
+### Verified sparse VU integer register scans
+
+Apply the [sparse VI mask patch](../patches/ps2recomp-vu-sparse-vi-masks.patch)
+after the cycle-boundary and register-jump patches. It checks the integer
+registers named by the decoded pair. VI0 remains excluded from readiness
+and writeback tracking. The split-budget regression waits for both loaded
+operands before issuing an integer add.
+
+On the Ryzen 7 7435HS Windows 11 host with asynchronous CPU GS and OpenGL
+at 640×448, two serial comparisons in opposite run order measured guest
+progression over fields 2240–2280. The candidate ran at 10.35–10.52 fields/s
+versus 9.16–9.28 on control. Host presentation stayed near 60 FPS on both.
+Median VIF1 DMA store time fell from 82.0–82.8 ms to 71.1–71.2 ms.
+
+The 508 VU call records and each pair's common scanouts matched. PCM matched
+sample for sample, including over two million common stereo frames per pair.
+Source production rose from 7.38–7.48 to 8.34–8.49 thousand stereo frames/s.
+Both candidates still recorded 14 underrun starts and zero latency drops
+over the 40-field interval. Playback remains below the 48 kHz demand.
+The exact patch passed 92 VU checks and five IOP suites.
+Local replay `coordinator-vu0530-matched-ab-20261214`.
