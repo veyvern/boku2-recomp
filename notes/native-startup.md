@@ -560,3 +560,25 @@ and verifies timed state and PATH1 output. Evaluate that approach against
 an interpreter replay of this game's resident microcode. Capture the
 architectural state, cycles, VU memory and ordered PATH1 bytes before
 considering a block compiler. [PCSX2 microVU](https://github.com/PCSX2/pcsx2/blob/v2.8.2/pcsx2/x86/microVU_Compile.inl#L649-L746) · [Play! VU blocks](https://github.com/jpd002/Play-/blob/master/Source/ee/VuBasicBlock.cpp#L606-L704) · [Soulcalibur III VU notes](https://github.com/TheBozos/SoulCaliburIII_Recomp/blob/main/RECOMP_NOTES.md)
+
+### Verified VU vector write occupancy
+
+Apply the [VF occupied-slot patch](../patches/ps2recomp-vu-vf-occupied-slots.patch)
+after the preceding VU patches. The interpreter reconstructs a run-local
+mask from the 16 vector write slots on entry or resume. It allocates the
+lowest free slot and walks occupied slots in the existing retirement order.
+The regression covers partial-lane supersession, slot reuse and the E-bit
+drain across split budgets.
+
+Two opposite-order comparisons on the Ryzen 7 7435HS Windows host with async
+CPU GS and OpenGL at 640×448 measured 10.88 → 11.29 and 10.89 → 11.39 guest
+fields/s over fields 2240–2280. Median time for the 3,885-cycle VU1 calls
+fell from 675 and 677 µs to 651 µs in both pairs. Host presentation stayed
+near 60 FPS. Each pair matched 508 VU call records and every common field
+capture in RGBA, GS registers and VRAM.
+
+The two comparisons matched 2,057,728 and 2,035,712 common stereo PCM frames
+sample for sample. Source PCM arrived faster, and all four runs recorded 14
+underrun starts and zero latency drops in the matched interval. Playback
+still falls short of 48 kHz demand. All 93 focused VU tests and five IOP
+suites passed. Local replay `coordinator-vu0530-slot-ab-20261214`.
