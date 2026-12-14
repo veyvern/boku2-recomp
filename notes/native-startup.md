@@ -682,3 +682,25 @@ All six runs logged 14 audio underrun starts and zero latency drops in
 the measured window. Local replays are under
 `coordinator-vu0530-issue-schedule-20261214/simd-normalize/game` and
 `coordinator-vu0530-issue-schedule-20261214/followup`.
+
+### Verified FMAC reuse of normalized operands
+
+Apply the [FMAC operand reuse patch](../patches/ps2recomp-vu-fmac-operand-reuse.patch)
+after SIMD operand normalization. FMAC's wide-precision result and product
+sticky flags use the same pre-write normalized inputs as the upper operation.
+Operand selection and arithmetic remain the same. The four offline captures
+matched cycles, state, memory and PATH1. In the 3,885-cycle capture, median
+time fell from 427.2 to 387.7 µs and from 434.9 to 394.3 µs versus SIMD alone.
+All 93 VU checks and 14,784 arithmetic boundary comparisons passed.
+
+Native guest speed went from 14.12 to 14.53 and from 13.45 to 15.44 guest
+fields/s over fields 2240–2280 in opposite-order comparisons against SIMD
+alone. The hot VU call median went from 471.0 to 408.0 and from 478.5 to
+407.5 µs. All 508 VU records and all common RGBA and VRAM files matched
+in each pair. A black fade capture in the first pair differed in GS
+register metadata. Source PCM matched across 2,046,464 and 2,038,272
+stereo frames respectively. Each measured interval had 14 underrun starts
+and zero latency drops. These runs use the same Ryzen 7 7435HS and 640×448
+async CPU GS/OpenGL setup. Local runs are under
+`coordinator-vu0530-issue-schedule-20261214/followup` and
+`coordinator-vu0530-issue-schedule-20261214/combined-repeat`.

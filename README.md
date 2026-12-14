@@ -57,6 +57,8 @@ MSVC link-time optimization for the VU interpreter improved the same scene from 
 
 Four-lane SIMD lowered the median time of the hot VU1 call in all three replays. Guest speed rose to 13.93 and 14.12 fields per second in two replays and held at 13.17 in the third. Rendered pixels and source PCM matched, and each interval still had 14 audio underrun starts. [SIMD benchmark](notes/native-startup.md#verified-x64-simd-vu-operand-normalization)
 
+Reusing normalized FMAC operands advanced the scene from 14.12 to 14.53 and from 13.45 to 15.44 guest fields per second in two comparisons against SIMD alone. Frames and source PCM matched. Audio still had 14 underrun starts in each measured interval. [FMAC benchmark](notes/native-startup.md#verified-fmac-reuse-of-normalized-operands)
+
 ## Development
 
 Use the pinned PS2Recomp revision and apply the port patches in the documented order. The startup notes record the Windows build, local disc input, and replay checks. [Build and patch notes](notes/native-startup.md)
