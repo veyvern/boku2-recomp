@@ -1,0 +1,52 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_sio2.cpp b/ps2xIOP/src/emulator/core/iop_sio2.cpp
+--- a/ps2xIOP/src/emulator/core/iop_sio2.cpp
++++ b/ps2xIOP/src/emulator/core/iop_sio2.cpp
+@@ -207,7 +207,8 @@
+             break;
+         case 0x1F808268u:
+             m_ctrl = value;
+-            if ((value & kCtrlResetFifos) != 0u)
++            // SIO2MAN preserves the control flags when setting START after loading TX bytes.
++            if ((value & kCtrlStart) == 0u && (value & kCtrlResetFifos) != 0u)
+             {
+                 m_fifoIn.clear();
+                 m_fifoOut.clear();
+diff --git a/ps2xIOP/tests/iop_import_tests.cpp b/ps2xIOP/tests/iop_import_tests.cpp
+--- a/ps2xIOP/tests/iop_import_tests.cpp
++++ b/ps2xIOP/tests/iop_import_tests.cpp
+@@ -890,16 +890,24 @@
+ namespace
+ {
+     // Sends one SIO2 packet the way sio2man does in PIO mode and returns the reply bytes.
+-    std::vector<uint8_t> sio2Transfer(IopMemory &memory, const std::vector<uint8_t> &command)
++    std::vector<uint8_t> sio2Transfer(IopMemory &memory, const std::vector<uint8_t> &command, uint32_t control = 1u)
+     {
+         memory.write32(0x1F808200u, static_cast<uint32_t>(command.size()) << 8u); // SEND3[0]: port 0, length
+         memory.write32(0x1F808204u, 0u);
+         for (const uint8_t value : command)
+             memory.write8(0x1F808260u, value);
+-        memory.write32(0x1F808268u, 1u); // start
++        memory.write32(0x1F808268u, control); // start
+         std::vector<uint8_t> reply(command.size());
+         for (uint8_t &value : reply)
+             value = memory.read8(0x1F808264u);
+         memory.write32(0x1F808280u, 1u); // acknowledge
+         return reply;
++    }
++
++    bool testSio2StartPreservesReply()
++    {
++        IopMemory memory;
++        const auto reply = sio2Transfer(memory, {0x01, 0x42, 0, 0, 0}, 0x3BDu);
++        return expect(reply == std::vector<uint8_t>{0xFF, 0x41, 0x5A, 0xFF, 0xFF},
++                      "SIO2 start must preserve the queued pad reply");
+     }
+@@ -1236,7 +1244,7 @@
+     if (!testCdvdIdleNormalCommandReady() || !testCdvdDiskTypeRegister() ||
+         !testCdvdEmptySubcommandOutput() || !testLoadcoreRebootLibraryMode() || !testLoadcoreProbeExecutableObject() ||
+         !testCdvdSpecialControl() || !testCdvdReadClock() || !testCdvdMechaconVersion() || !testCdvdSearchFile() ||
+-        !testTimrmanPeriodicCallback() || !testTimrmanPeriodCountsFromTheMatch() || !testSio2MemoryCard() ||
++        !testTimrmanPeriodicCallback() || !testTimrmanPeriodCountsFromTheMatch() || !testSio2StartPreservesReply() || !testSio2MemoryCard() ||
+         !testThreadReadsIopPrid() || !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
+         !testSliceEndInsideCpuSuspendIntrResumesSameThread() || !testSpu2AutoDmaCompletesAtPlaybackRate() ||
+         !testDmacmanDrivesSio2Dma() || !testSio2DualShock2() || !testSifGetOtherData() || !testUnalignedLoadPair() ||

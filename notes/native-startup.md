@@ -704,3 +704,21 @@ and zero latency drops. These runs use the same Ryzen 7 7435HS and 640×448
 async CPU GS/OpenGL setup. Local runs are under
 `coordinator-vu0530-issue-schedule-20261214/followup` and
 `coordinator-vu0530-issue-schedule-20261214/combined-repeat`.
+
+### Verified SIO2 reply preservation
+
+Apply [the SIO2 transfer patch](../patches/ps2recomp-iop-sio2-start-reply.patch)
+after the original-disc IOP patches. When SIO2MAN sets START in control word
+0x3BD, keep the pad reply already queued by the data writes. The original
+control value retains 0x0C; treating those bits as a new FIFO reset during
+START discarded replies before PADMAN read them. A control write without
+START retains the existing FIFO reset behavior.
+
+The focused PIO regression writes 0x3BD and reads back the full digital pad
+reply. It fails before the patch and passes after it. The isolated clean
+MSVC Release build passes all five IOP suites. A native no-input replay
+reaches field 2300, saves the exact wooded-path field 2251, and matches
+control across 508 VU trace records, 38 common captures, and 2,045,952
+source PCM stereo frames. The standalone patch is the SIO2 fix. The
+separate native Start diagnostic uses an experimental VBlank callback and
+host input connection that still require integration.
