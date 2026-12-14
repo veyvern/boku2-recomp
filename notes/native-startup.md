@@ -582,3 +582,33 @@ sample for sample. Source PCM arrived faster, and all four runs recorded 14
 underrun starts and zero latency drops in the matched interval. Playback
 still falls short of 48 kHz demand. All 93 focused VU tests and five IOP
 suites passed. Local replay `coordinator-vu0530-slot-ab-20261214`.
+
+
+### Verified VU integer and accumulator write occupancy
+
+Apply the [VI/ACC occupied-slot patch](../patches/ps2recomp-vu-vi-acc-occupied-slots.patch)
+after the VF occupancy patch. The run-local mask also tracks eight integer
+and eight accumulator slots. Queue allocation and retirement keep the same
+slot order. The split-budget check exercises concurrent ILW and ACC writes
+and resumed forwarding. All 93 VU checks passed with the patch applied to
+the pinned stack. The five original-disc IOP suites passed with library
+SHA-256 227ED17D8577A14810FE68DDBC1531B141EFBDB8A1FB8F9C0BB1ED2848D4CEEC.
+
+On the same Ryzen 7 7435HS Windows host with async CPU GS and OpenGL at
+640×448, two opposite-order comparisons over guest fields 2240–2280 ran
+at 10.32 → 11.88 and 11.04 → 11.72 fields/s. The 3,885-cycle VU1 call median
+fell from 658 to 610 µs and from 676 to 611 µs. Each pair matched all 508 VU
+call records, all common RGBA and VRAM captures, and 2,038,784 and 2,066,432
+common stereo PCM frames, respectively. The reverse-order black fade
+sample at field 2160 differed in GS register capture origin. Source PCM
+delivery rose to 9,579 and 9,452 frames/s. Each run recorded 14 underrun
+starts and zero latency drops over the measured interval.
+
+PCSX2 v2.8.2 on the same machine, with D3D12 at 1× and MTVU off,
+advanced its EE clock at 1.00× real time during a 1.80 s paced sample.
+A separate short uncapped sample advanced at 3.55× over 0.35 s.
+Both endpoint screenshots show the wooded-path attract scene.
+These are clock-based rates over visually matched scene segments.
+Backend, exact field boundaries, and audio instrumentation differ.
+Local evidence is in the sparse-write-bank replay and the PCSX2 aligned
+capture folders listed in HANDOFF.md.
