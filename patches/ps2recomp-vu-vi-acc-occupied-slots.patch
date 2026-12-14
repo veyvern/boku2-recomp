@@ -1,0 +1,368 @@
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -654,5 +654,10 @@
+ }
+
+-void VU1Interpreter::queueVfWrite(uint32_t &occupiedVfWrites, uint8_t reg, uint8_t laneMask,
++namespace {
++constexpr unsigned kViSlotShift = 16u;
++constexpr unsigned kAccSlotShift = 24u;
++}
++
++void VU1Interpreter::queueVfWrite(uint32_t &occupiedWrites, uint8_t reg, uint8_t laneMask,
+                                    const float value[4], uint32_t latency)
+ {
+@@ -660,5 +665,5 @@
+         return;
+
+-    const uint32_t freeSlots = ((1u << kMaxPendingVfWrites) - 1u) & ~occupiedVfWrites;
++    const uint32_t freeSlots = ((1u << kMaxPendingVfWrites) - 1u) & ~occupiedWrites;
+     if (freeSlots == 0u)
+     {
+@@ -671,5 +676,5 @@
+     write = {};
+     write.valid = true;
+-    occupiedVfWrites |= 1u << slot;
++    occupiedWrites |= 1u << slot;
+     write.readyCycle = m_cycle + latency;
+     write.sequence = ++m_nextWriteSequence;
+@@ -684,51 +689,55 @@
+ }
+
+-void VU1Interpreter::queueViWrite(uint8_t reg, int32_t value, uint32_t latency)
++void VU1Interpreter::queueViWrite(uint32_t &occupiedWrites, uint8_t reg, int32_t value, uint32_t latency)
+ {
+     if (reg == 0u)
+         return;
+-    for (PendingViWrite &write : m_viWritePipeline)
+-    {
+-        if (!write.valid)
+-        {
+-            write = {};
+-            write.valid = true;
+-            write.readyCycle = m_cycle + latency;
+-            write.sequence = ++m_nextWriteSequence;
+-            write.reg = reg;
+-            write.value = value;
+-            m_viLatestWrite[reg] = write.sequence;
+-            return;
+-        }
+-    }
+-    reportReservedInstruction(false, 0xFFFFFFF6u);
+-}
+-
+-void VU1Interpreter::queueAccWrite(uint8_t laneMask, const float value[4], uint32_t latency)
++    const uint32_t freeSlots = ((1u << kMaxPendingViWrites) - 1u) & ~(occupiedWrites >> kViSlotShift);
++    if (freeSlots == 0u)
++    {
++        reportReservedInstruction(false, 0xFFFFFFF6u);
++        return;
++    }
++
++    const unsigned slot = std::countr_zero(freeSlots);
++    PendingViWrite &write = m_viWritePipeline[slot];
++    write = {};
++    occupiedWrites |= 1u << (slot + kViSlotShift);
++    write.valid = true;
++    write.readyCycle = m_cycle + latency;
++    write.sequence = ++m_nextWriteSequence;
++    write.reg = reg;
++    write.value = value;
++    m_viLatestWrite[reg] = write.sequence;
++}
++
++void VU1Interpreter::queueAccWrite(uint32_t &occupiedWrites, uint8_t laneMask, const float value[4], uint32_t latency)
+ {
+     if (laneMask == 0u)
+         return;
+-    for (PendingAccWrite &write : m_accWritePipeline)
+-    {
+-        if (!write.valid)
+-        {
+-            write = {};
+-            write.valid = true;
+-            write.readyCycle = m_cycle + latency;
+-            write.sequence = ++m_nextWriteSequence;
+-            write.laneMask = laneMask;
+-            std::copy(value, value + 4, write.value.begin());
+-            for (uint32_t component = 0; component < 4u; ++component)
+-            {
+-                if ((laneMask & laneForComponent(component)) != 0u)
+-                    m_accLatestWrite[component] = write.sequence;
+-            }
+-            return;
+-        }
+-    }
+-    reportReservedInstruction(true, 0xFFFFFFF5u);
+-}
+-
+-void VU1Interpreter::commitReadyPipelines(uint32_t &occupiedVfWrites)
++    const uint32_t freeSlots = ((1u << kMaxPendingAccWrites) - 1u) & ~(occupiedWrites >> kAccSlotShift);
++    if (freeSlots == 0u)
++    {
++        reportReservedInstruction(true, 0xFFFFFFF5u);
++        return;
++    }
++
++    const unsigned slot = std::countr_zero(freeSlots);
++    PendingAccWrite &write = m_accWritePipeline[slot];
++    write = {};
++    occupiedWrites |= 1u << (slot + kAccSlotShift);
++    write.valid = true;
++    write.readyCycle = m_cycle + latency;
++    write.sequence = ++m_nextWriteSequence;
++    write.laneMask = laneMask;
++    std::copy(value, value + 4, write.value.begin());
++    for (uint32_t component = 0; component < 4u; ++component)
++    {
++        if ((laneMask & laneForComponent(component)) != 0u)
++            m_accLatestWrite[component] = write.sequence;
++    }
++}
++
++void VU1Interpreter::commitReadyPipelines(uint32_t &occupiedWrites)
+ {
+     for (FlagPipelineEntry &entry : m_flagPipeline)
+@@ -788,5 +797,5 @@
+     }
+
+-    for (uint32_t occupied = occupiedVfWrites; occupied != 0u; occupied &= occupied - 1u)
++    for (uint32_t occupied = occupiedWrites & ((1u << kMaxPendingVfWrites) - 1u); occupied != 0u; occupied &= occupied - 1u)
+     {
+         const unsigned slot = std::countr_zero(occupied);
+@@ -803,19 +812,26 @@
+         }
+         write = {};
+-        occupiedVfWrites &= ~(1u << slot);
+-    }
+-
+-    for (PendingViWrite &write : m_viWritePipeline)
+-    {
+-        if (!write.valid || write.readyCycle > m_cycle)
++        occupiedWrites &= ~(1u << slot);
++    }
++
++    for (uint32_t occupied = (occupiedWrites >> kViSlotShift) & ((1u << kMaxPendingViWrites) - 1u);
++         occupied != 0u; occupied &= occupied - 1u)
++    {
++        const unsigned slot = std::countr_zero(occupied);
++        PendingViWrite &write = m_viWritePipeline[slot];
++        if (write.readyCycle > m_cycle)
+             continue;
+         if (m_viLatestWrite[write.reg] == write.sequence)
+             m_state.vi[write.reg] = static_cast<int16_t>(write.value);
+         write = {};
+-    }
+-
+-    for (PendingAccWrite &write : m_accWritePipeline)
+-    {
+-        if (!write.valid || write.readyCycle > m_cycle)
++        occupiedWrites &= ~(1u << (slot + kViSlotShift));
++    }
++
++    for (uint32_t occupied = (occupiedWrites >> kAccSlotShift) & ((1u << kMaxPendingAccWrites) - 1u);
++         occupied != 0u; occupied &= occupied - 1u)
++    {
++        const unsigned slot = std::countr_zero(occupied);
++        PendingAccWrite &write = m_accWritePipeline[slot];
++        if (write.readyCycle > m_cycle)
+             continue;
+         for (uint32_t component = 0; component < 4u; ++component)
+@@ -828,4 +844,5 @@
+         }
+         write = {};
++        occupiedWrites &= ~(1u << (slot + kAccSlotShift));
+     }
+ }
+@@ -930,5 +947,5 @@
+ }
+
+-void VU1Interpreter::advanceOneCycle(uint32_t &occupiedVfWrites)
++void VU1Interpreter::advanceOneCycle(uint32_t &occupiedWrites)
+ {
+     ++m_cycle;
+@@ -936,15 +953,15 @@
+     // LSU commits become visible at the cycle boundary before PATH1 consumes
+     // its next qword from VU memory.
+-    commitReadyPipelines(occupiedVfWrites);
++    commitReadyPipelines(occupiedWrites);
+     progressXgkick();
+ }
+
+-void VU1Interpreter::advanceTo(uint64_t targetCycle, uint32_t &occupiedVfWrites)
++void VU1Interpreter::advanceTo(uint64_t targetCycle, uint32_t &occupiedWrites)
+ {
+     while (m_cycle < targetCycle)
+-        advanceOneCycle(occupiedVfWrites);
+-}
+-
+-bool VU1Interpreter::pipelinesPending(uint32_t occupiedVfWrites) const
++        advanceOneCycle(occupiedWrites);
++}
++
++bool VU1Interpreter::pipelinesPending(uint32_t occupiedWrites) const
+ {
+     if (m_fdiv.valid || m_xgkick.active)
+@@ -959,19 +976,13 @@
+         if (store.valid)
+             return true;
+-    if (occupiedVfWrites != 0u)
++    if (occupiedWrites != 0u)
+         return true;
+-    for (const PendingViWrite &write : m_viWritePipeline)
+-        if (write.valid)
+-            return true;
+-    for (const PendingAccWrite &write : m_accWritePipeline)
+-        if (write.valid)
+-            return true;
+     return false;
+ }
+
+-void VU1Interpreter::flushPipelines(uint32_t &occupiedVfWrites)
+-{
+-    while (pipelinesPending(occupiedVfWrites))
+-        advanceOneCycle(occupiedVfWrites);
++void VU1Interpreter::flushPipelines(uint32_t &occupiedWrites)
++{
++    while (pipelinesPending(occupiedWrites))
++        advanceOneCycle(occupiedWrites);
+ }
+
+@@ -1626,10 +1637,17 @@
+     const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
+     // A split budget can leave writes pending. Rebuild from the saved entries on resume.
+-    uint32_t occupiedVfWrites = 0u;
+-    for (unsigned slot = 0; slot < m_vfWritePipeline.size(); ++slot)
+-    {
+-        if (m_vfWritePipeline[slot].valid)
+-            occupiedVfWrites |= 1u << slot;
+-    }
++    static_assert(kMaxPendingVfWrites <= kViSlotShift);
++    static_assert(kViSlotShift + kMaxPendingViWrites <= kAccSlotShift);
++    static_assert(kAccSlotShift + kMaxPendingAccWrites <= 32u);
++    const auto occupiedSlots = [](const auto &pipeline) {
++        uint32_t mask = 0u;
++        for (unsigned slot = 0; slot < pipeline.size(); ++slot)
++            if (pipeline[slot].valid)
++                mask |= 1u << slot;
++        return mask;
++    };
++    uint32_t occupiedWrites = occupiedSlots(m_vfWritePipeline) |
++        (occupiedSlots(m_viWritePipeline) << kViSlotShift) |
++        (occupiedSlots(m_accWritePipeline) << kAccSlotShift);
+     const uint64_t budgetEnd = m_cycle + maxCycles;
+     bool programEnded = false;
+@@ -1651,8 +1669,8 @@
+             if (readyCycle >= budgetEnd)
+             {
+-                advanceTo(budgetEnd, occupiedVfWrites);
++                advanceTo(budgetEnd, occupiedWrites);
+                 break;
+             }
+-            advanceTo(readyCycle, occupiedVfWrites);
++            advanceTo(readyCycle, occupiedWrites);
+             readyCycle = calculatePairReadyCycle(decoded);
+         }
+@@ -1730,5 +1748,5 @@
+                     ? decoded.upperUsage.vfLatency
+                     : decoded.upperUsage.latency;
+-            queueVfWrite(occupiedVfWrites, upperWrite.reg, upperWrite.lanes, newUpperVf, latency);
++            queueVfWrite(occupiedWrites, upperWrite.reg, upperWrite.lanes, newUpperVf, latency);
+         }
+         if (hasDistinctLowerWrite)
+@@ -1739,5 +1757,5 @@
+                                          ? decoded.lowerUsage.vfLatency
+                                          : decoded.lowerUsage.latency;
+-            queueVfWrite(occupiedVfWrites, lowerWrite.reg, lowerWrite.lanes, newLowerVf, latency);
++            queueVfWrite(occupiedWrites, lowerWrite.reg, lowerWrite.lanes, newLowerVf, latency);
+         }
+         if (decoded.upperUsage.accWrite != 0u)
+@@ -1747,5 +1765,5 @@
+             // ACC is forwarded to the next upper instruction. Its arithmetic
+             // flags still use the normal four-cycle FMAC timeline.
+-            queueAccWrite(decoded.upperUsage.accWrite, newAcc,
++            queueAccWrite(occupiedWrites, decoded.upperUsage.accWrite, newAcc,
+                           kAccForwardLatency);
+         }
+@@ -1758,5 +1776,5 @@
+                     ? decoded.lowerUsage.viLatency
+                     : decoded.lowerUsage.latency;
+-            queueViWrite(writtenVi, newVi, latency);
++            queueViWrite(occupiedWrites, writtenVi, newVi, latency);
+         }
+
+@@ -1817,5 +1835,5 @@
+         }
+
+-        advanceOneCycle(occupiedVfWrites);
++        advanceOneCycle(occupiedWrites);
+         if (programEnded)
+             break;
+@@ -1824,5 +1842,5 @@
+     if (programEnded)
+     {
+-        flushPipelines(occupiedVfWrites);
++        flushPipelines(occupiedWrites);
+         m_state.ebit = false;
+         m_state.haltAfterDelaySlot = false;
+diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
+--- a/ps2xRuntime/include/runtime/ps2_vu1.h
++++ b/ps2xRuntime/include/runtime/ps2_vu1.h
+@@ -272,19 +272,19 @@
+     void queueP(float value, uint32_t latency);
+     void queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask);
+-    void queueVfWrite(uint32_t &occupiedVfWrites, uint8_t reg, uint8_t laneMask, const float value[4], uint32_t latency);
+-    void queueViWrite(uint8_t reg, int32_t value, uint32_t latency);
+-    void queueAccWrite(uint8_t laneMask, const float value[4], uint32_t latency);
++    void queueVfWrite(uint32_t &occupiedWrites, uint8_t reg, uint8_t laneMask, const float value[4], uint32_t latency);
++    void queueViWrite(uint32_t &occupiedWrites, uint8_t reg, int32_t value, uint32_t latency);
++    void queueAccWrite(uint32_t &occupiedWrites, uint8_t laneMask, const float value[4], uint32_t latency);
+     void startXgkick(uint32_t qwordAddress);
+
+     void resetScheduler();
+-    void commitReadyPipelines(uint32_t &occupiedVfWrites);
+-    void advanceOneCycle(uint32_t &occupiedVfWrites);
+-    void advanceTo(uint64_t targetCycle, uint32_t &occupiedVfWrites);
+-    void flushPipelines(uint32_t &occupiedVfWrites);
++    void commitReadyPipelines(uint32_t &occupiedWrites);
++    void advanceOneCycle(uint32_t &occupiedWrites);
++    void advanceTo(uint64_t targetCycle, uint32_t &occupiedWrites);
++    void flushPipelines(uint32_t &occupiedWrites);
+     void progressXgkick();
+     void finishXgkick();
+     uint64_t calculatePairReadyCycle(const DecodedInstructionPair &decoded) const;
+     void markPairWrites(const DecodedInstructionPair &decoded);
+-    bool pipelinesPending(uint32_t occupiedVfWrites) const;
++    bool pipelinesPending(uint32_t occupiedWrites) const;
+
+     float normalizeOperand(float value) const;
+diff --git a/ps2xTest/src/ps2_vu1_tests.cpp b/ps2xTest/src/ps2_vu1_tests.cpp
+--- a/ps2xTest/src/ps2_vu1_tests.cpp
++++ b/ps2xTest/src/ps2_vu1_tests.cpp
+@@ -617,5 +617,5 @@
+
+             writeVuInstructionPair(
+-                fx.code, 0u, 0u,
++                fx.code, 0u, makeVuIlw(0x8u, 15u, 0u, 0),
+                 makeVuUpperSpecial(0x28u, 0x8u, 2u, 1u)); // ADDA.x acc, vf1, vf2
+             writeVuInstructionPair(
+@@ -623,4 +623,6 @@
+                 makeVuUpper(0x29u, 0x8u, 4u, 3u, 5u)); // MADD.x vf5, vf3, vf4
+
++            const uint32_t input[4]{23u, 0u, 0u, 0u};
++            std::memcpy(fx.data, input, sizeof(input));
+             VU1Interpreter vu1;
+             vu1.state().vf[1][0] = 1.0f;
+@@ -630,5 +632,10 @@
+             vu1.execute(fx.code, PS2_VU1_CODE_SIZE,
+                         fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
+-                        0u, 0u, 0u, 5u);
++                        0u, 0u, 0u, 1u);
++            t.Equals(vu1.state().acc[0], 11.0f, "ACC must retire while the simultaneous load is pending");
++            t.Equals(vu1.state().vi[15], 0, "ILW must remain pending across the split budget");
++            vu1.resume(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE,
++                       fx.gs, &fx.mem, 0u, 0u, 4u);
++            t.Equals(vu1.state().vi[15], 23, "resume must retire the pending ILW");
+
+             t.Equals(vu1.state().acc[0], 11.0f,
