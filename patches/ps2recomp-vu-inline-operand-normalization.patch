@@ -1,0 +1,55 @@
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -106,21 +106,4 @@
+ {
+     return normalizeOperand(vf[bc & 3u]);
+-}
+-
+-float VU1Interpreter::normalizeOperand(float value) const
+-{
+-    uint32_t bits = 0;
+-    std::memcpy(&bits, &value, sizeof(bits));
+-    const uint32_t exponent = (bits >> 23) & 0xFFu;
+-    if (exponent == 0u)
+-    {
+-        bits &= 0x80000000u;
+-    }
+-    else if (exponent == 0xFFu)
+-    {
+-        bits = (bits & 0x80000000u) | 0x7F7FFFFFu;
+-    }
+-    std::memcpy(&value, &bits, sizeof(value));
+-    return value;
+ }
+
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_detail.h b/ps2xRuntime/src/lib/vu/ps2_vu1_detail.h
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_detail.h
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_detail.h
+@@ -3,4 +3,5 @@
+
+ #include <cstdint>
++#include <cstring>
+
+ // Instruction field extraction helpers
+@@ -27,3 +28,20 @@
+ }
+
++inline float VU1Interpreter::normalizeOperand(float value) const
++{
++    uint32_t bits = 0;
++    std::memcpy(&bits, &value, sizeof(bits));
++    const uint32_t exponent = (bits >> 23) & 0xFFu;
++    if (exponent == 0u)
++    {
++        bits &= 0x80000000u;
++    }
++    else if (exponent == 0xFFu)
++    {
++        bits = (bits & 0x80000000u) | 0x7F7FFFFFu;
++    }
++    std::memcpy(&value, &bits, sizeof(value));
++    return value;
++}
++
+ #endif

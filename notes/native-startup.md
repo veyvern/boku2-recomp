@@ -522,3 +522,41 @@ Both candidates still recorded 14 underrun starts and zero latency drops
 over the 40-field interval. Playback remains below the 48 kHz demand.
 The exact patch passed 92 VU checks and five IOP suites.
 Local replay `coordinator-vu0530-matched-ab-20261214`.
+
+### Verified VU operand normalization inlining
+
+Apply the [operand normalization patch](../patches/ps2recomp-vu-inline-operand-normalization.patch)
+after the previous VU patches. It moves the existing normalization into
+the private VU header shared by the core, upper and lower interpreter
+sources. The floating-point bit rules stay the same. The MSVC upper-op
+object had 14 references to the out-of-line function before the patch and
+zero afterward.
+
+In two wooded-path comparisons on the Ryzen 7 7435HS Windows host with
+asynchronous CPU GS and OpenGL at 640×448, median time for the 3,885-cycle
+VU1 calls fell from 727 to 686 µs and from 742 to 676 µs. Guest progression
+over fields 2240–2280 improved from 9.57 to 10.80 fields/s and from 10.07 to
+10.41 fields/s. Host presentation stayed near 60 FPS. Each pair matched
+the results of 508 VU calls and all common scanout captures.
+
+Source PCM matched over 2,052,608 and 2,035,712 common stereo frames.
+Production rose from 7,721 to 8,706 and from 8,118 to 8,393 stereo
+frames/s. Both pairs recorded 14 underrun starts and zero latency drops
+per matched interval. Playback still falls short of 48 kHz demand.
+All 92 VU checks and five IOP suites passed.
+Local replay `coordinator-vu0530-normalize-ab-20261214`.
+
+#### Remaining VU performance work
+
+Rotating samples of 249 calls ranked pair issue first and the retirement
+sweep second. Only 12.1% of retirement sweeps in the additional 186-call
+sample found no due entry. This bounds a global deadline guard on this
+scene. A narrower occupancy mask can skip empty slots even when another
+pipeline group has work. [Recomp-Domination deadline experiment](https://github.com/pedrohenrique505/Recomp-Domination/blob/main/docs/performance.md#L44-L48)
+
+PCSX2 and Play! precompute dependency work in compiled blocks. The
+Soulcalibur III port reports a larger gain from compiling VU microcode
+and verifies timed state and PATH1 output. Evaluate that approach against
+an interpreter replay of this game's resident microcode. Capture the
+architectural state, cycles, VU memory and ordered PATH1 bytes before
+considering a block compiler. [PCSX2 microVU](https://github.com/PCSX2/pcsx2/blob/v2.8.2/pcsx2/x86/microVU_Compile.inl#L649-L746) · [Play! VU blocks](https://github.com/jpd002/Play-/blob/master/Source/ee/VuBasicBlock.cpp#L606-L704) · [Soulcalibur III VU notes](https://github.com/TheBozos/SoulCaliburIII_Recomp/blob/main/RECOMP_NOTES.md)
