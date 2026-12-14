@@ -1,0 +1,41 @@
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp
+@@ -5,4 +5,8 @@
+ #include <cstring>
+ #include <limits>
++
++#if defined(_M_X64) || defined(__x86_64__)
++#include <emmintrin.h>
++#endif
+
+ namespace
+@@ -35,4 +39,22 @@
+     float normalizedVt[4];
+     float normalizedAcc[4];
++#if defined(_M_X64) || defined(__x86_64__)
++    const auto normalizeVector = [](const float *source, float *output) {
++        const __m128i raw = _mm_castps_si128(_mm_loadu_ps(source));
++        const __m128i expMask = _mm_set1_epi32(0x7F800000);
++        const __m128i signMask = _mm_set1_epi32(-2147483647 - 1);
++        const __m128i exponent = _mm_and_si128(raw, expMask);
++        const __m128i isTiny = _mm_cmpeq_epi32(exponent, _mm_setzero_si128());
++        const __m128i isHuge = _mm_cmpeq_epi32(exponent, expMask);
++        const __m128i keep = _mm_andnot_si128(_mm_or_si128(isTiny, isHuge), raw);
++        const __m128i saturated = _mm_and_si128(isHuge, _mm_set1_epi32(0x7F7FFFFF));
++        const __m128i normalized = _mm_or_si128(_mm_and_si128(raw, signMask),
++                                               _mm_or_si128(keep, saturated));
++        _mm_storeu_ps(output, _mm_castsi128_ps(normalized));
++    };
++    normalizeVector(m_state.vf[fs], normalizedVs);
++    normalizeVector(m_state.vf[ft], normalizedVt);
++    normalizeVector(m_state.acc, normalizedAcc);
++#else
+     for (uint32_t component = 0; component < 4u; ++component)
+     {
+@@ -41,4 +63,5 @@
+         normalizedAcc[component] = normalizeOperand(m_state.acc[component]);
+     }
++#endif
+     const float *vs = normalizedVs;
+     const float *vt = normalizedVt;

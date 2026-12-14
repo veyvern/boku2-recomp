@@ -659,3 +659,26 @@ intervals reported 14 underrun starts and zero latency drops.
 Local replay `coordinator-vu0530-issue-schedule-20261214/game`.
 
 The patched pinned CMake project completed a clean Visual Studio x64 Release runner build. All 93 focused VU checks passed when linked with the CMake-built VU objects, and all five original-disc IOP suites passed.
+
+### Verified x64 SIMD VU operand normalization
+
+Apply the [SIMD operand normalization patch](../patches/ps2recomp-vu-simd-normalize.patch)
+after the VU build optimization. The four-lane SSE2 path maps input bits to
+the same signed zero, normal value, or signed finite maximum as the scalar
+path. The scalar path remains available on other architectures. All four
+0x0530 offline captures matched state, memory, cycles and PATH1 bytes.
+The 3,885-cycle case median fell from 482.2 to 428.8 µs and from 483.7 to
+429.7 µs. All 93 focused VU checks, 14,784 synthetic arithmetic comparisons,
+and five original-disc IOP suites passed.
+
+Native replays on the Ryzen 7 7435HS Windows host with async CPU GS and
+OpenGL at 640×448 covered fields 2240–2280. Guest speed went from 12.76 to
+13.93, 13.17 to 13.17, and 12.68 to 14.12 fields/s. The hot 3,885-cycle
+call median fell in all three pairs, from 516.5 to 468.0, 517.0 to 476.5,
+and 540.0 to 471.0 µs. Each pair matched all 508 VU records, all common
+RGBA and VRAM captures, and at least 2,036,224 stereo PCM frames. A black
+fade capture in the first pair selected different GS register metadata.
+All six runs logged 14 audio underrun starts and zero latency drops in
+the measured window. Local replays are under
+`coordinator-vu0530-issue-schedule-20261214/simd-normalize/game` and
+`coordinator-vu0530-issue-schedule-20261214/followup`.

@@ -55,6 +55,8 @@ The next VU1 store-retirement change raised the same scene from 11.76 to 12.05 a
 
 MSVC link-time optimization for the VU interpreter improved the same scene from 12.34 to 13.21 and from 11.99 to 13.02 guest fields per second. Rendered pixels and source PCM matched. Audio still recorded 14 underrun starts per run. [VU link-time optimization benchmark](notes/native-startup.md#verified-msvc-link-time-optimization-for-vu-execution)
 
+Four-lane SIMD lowered the median time of the hot VU1 call in all three replays. Guest speed rose to 13.93 and 14.12 fields per second in two replays and held at 13.17 in the third. Rendered pixels and source PCM matched, and each interval still had 14 audio underrun starts. [SIMD benchmark](notes/native-startup.md#verified-x64-simd-vu-operand-normalization)
+
 ## Development
 
 Use the pinned PS2Recomp revision and apply the port patches in the documented order. The startup notes record the Windows build, local disc input, and replay checks. [Build and patch notes](notes/native-startup.md)
