@@ -53,6 +53,8 @@ In two matched native replays on a Ryzen 7 7435HS, the VU1 write-slot change imp
 
 The next VU1 store-retirement change raised the same scene from 11.76 to 12.05 and from 11.20 to 11.80 guest fields per second in opposite-order runs. Matching captures and PCM were preserved, with 14 underrun starts per run. [Store retirement benchmark](notes/native-startup.md#verified-vu-store-retirement-scan)
 
+MSVC link-time optimization for the VU interpreter improved the same scene from 12.34 to 13.21 and from 11.99 to 13.02 guest fields per second. Rendered pixels and source PCM matched. Audio still recorded 14 underrun starts per run. [VU link-time optimization benchmark](notes/native-startup.md#verified-msvc-link-time-optimization-for-vu-execution)
+
 ## Development
 
 Use the pinned PS2Recomp revision and apply the port patches in the documented order. The startup notes record the Windows build, local disc input, and replay checks. [Build and patch notes](notes/native-startup.md)

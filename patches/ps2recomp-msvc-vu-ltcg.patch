@@ -1,0 +1,22 @@
+diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+--- a/ps2xRuntime/CMakeLists.txt
++++ b/ps2xRuntime/CMakeLists.txt
+@@ -399,4 +399,18 @@
+ )
+
++# The Visual Studio generator does not set CMAKE_BUILD_TYPE. Enable the
++# verified VU-only whole-program optimization on its x64 Release builds.
++if(CMAKE_CONFIGURATION_TYPES AND PS2X_ENABLE_LTO
++        AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
++        AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
++    set_property(SOURCE
++        src/lib/vu/ps2_vu1_core.cpp
++        src/lib/vu/ps2_vu1_upper.cpp
++        src/lib/vu/ps2_vu1_lower.cpp
++        APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:/Ob3;/GL>"
++    )
++    target_link_options(ps2_runtime INTERFACE "$<$<CONFIG:Release>:/LTCG>")
++endif()
++
+ if(PS2X_ENABLE_RUNTIME_LOGS)
+     target_compile_definitions(ps2_runtime PUBLIC

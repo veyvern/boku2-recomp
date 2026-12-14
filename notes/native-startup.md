@@ -633,3 +633,29 @@ The common source PCM matched across 2,041,856 and 2,049,536 stereo frames
 respectively. Delivered source PCM rose from 9,481 to 9,715 and from
 9,034 to 9,519 frames/s. Each measured interval had 14 underrun starts
 and zero latency drops. Local replay `coordinator-vu0530-store-retirement-20261214`.
+
+### Verified MSVC link-time optimization for VU execution
+
+Apply the [VU link-time optimization patch](../patches/ps2recomp-msvc-vu-ltcg.patch)
+after the store retirement patch. Visual Studio x64 Release compiles the three
+VU interpreter sources with `/Ob3 /GL` and links consumers with `/LTCG` when
+`PS2X_ENABLE_LTO` is enabled. Keep the normal floating-point settings.
+[MSVC whole-program optimization](https://learn.microsoft.com/en-us/cpp/build/reference/gl-whole-program-optimization)
+
+In four offline `0x0530` captures, VU state, cycle counts, memory, and
+cycle-stamped PATH1 output matched. At 3,885 guest cycles the median host
+time fell from 544.8 to 490.8 µs and from 554.5 to 482.1 µs in opposite-order
+runs with 220 timed repetitions per case.
+
+In the 640×448 wooded-path scene on Ryzen 7 7435HS with async CPU GS and
+OpenGL, fields 2240–2280 improved from 12.34 to 13.21 and from 11.99 to
+13.02 guest fields/s. The median sampled 3,885-cycle VU call fell from
+595 to 518 µs and from 600 to 522 µs. Both pairs matched 508 VU call records
+and every common RGBA and VRAM capture. Field 2160 in the reverse-order
+pair used different GS capture origins during the black fade. The common
+source PCM matched across 2,037,760 and 2,045,440 stereo frames.
+Source delivery rose to 10,650 and 10,498 frames/s. All four measured
+intervals reported 14 underrun starts and zero latency drops.
+Local replay `coordinator-vu0530-issue-schedule-20261214/game`.
+
+The patched pinned CMake project completed a clean Visual Studio x64 Release runner build. All 93 focused VU checks passed when linked with the CMake-built VU objects, and all five original-disc IOP suites passed.
