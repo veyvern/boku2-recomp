@@ -1,0 +1,88 @@
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
+@@ -285,5 +285,5 @@
+     {
+         uint8_t is = VIS(instr);
+-        uint32_t target = ((uint32_t)(uint16_t)readBranchVi(is) * 8u) & pcMask;
++        uint32_t target = ((uint32_t)(uint16_t)m_state.vi[is] * 8u) & pcMask;
+         m_state.branchPending = true;
+         m_state.branchTarget = target;
+@@ -295,5 +295,5 @@
+         uint8_t it = VIT(instr);
+         uint8_t is = VIS(instr);
+-        uint32_t target = ((uint32_t)(uint16_t)readBranchVi(is) * 8u) & pcMask;
++        uint32_t target = ((uint32_t)(uint16_t)m_state.vi[is] * 8u) & pcMask;
+         if (it != 0)
+             m_state.vi[it] = (int32_t)((m_state.pc + 16) / 8);
+diff --git a/ps2xTest/src/ps2_vu1_tests.cpp b/ps2xTest/src/ps2_vu1_tests.cpp
+--- a/ps2xTest/src/ps2_vu1_tests.cpp
++++ b/ps2xTest/src/ps2_vu1_tests.cpp
+@@ -1087,38 +1087,32 @@
+         });
+
+-        tc.Run("JR shares the one-instruction VI branch visibility rule", [](TestCase &t)
+-        {
+-            Vu1Fixture fx;
+-            t.IsTrue(fx.initialize(), "VU1 fixture should initialize");
+-
+-            writeVuInstructionPair(
+-                fx.code, 0u, makeVuIaddiu(1u, 0u, 2),
+-                kVuUpperNop);
+-            writeVuInstructionPair(
+-                fx.code, 8u, makeVuJr(1u),
+-                kVuUpperNop);
+-            writeVuInstructionPair(
+-                fx.code, 16u, makeVuIaddiu(2u, 0u, 2),
+-                kVuUpperNop);
+-            writeVuInstructionPair(
+-                fx.code, 24u, makeVuIaddiu(3u, 0u, 3),
+-                kVuUpperNop);
+-            writeVuInstructionPair(
+-                fx.code, 32u, makeVuIaddiu(4u, 0u, 4),
+-                kVuUpperNop);
+-
+-            VU1Interpreter vu1;
+-            vu1.state().vi[1] = 4;
+-            vu1.execute(fx.code, PS2_VU1_CODE_SIZE,
+-                        fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
+-                        0u, 0u, 0u, 4u);
+-
+-            t.Equals(vu1.state().vi[1], 2,
+-                     "the pending IALU write should still commit normally");
+-            t.Equals(vu1.state().vi[2], 2,
+-                     "JR should execute exactly one delay-slot pair");
+-            t.Equals(vu1.state().vi[3], 0,
+-                     "JR should skip the sequential instruction after its delay slot");
+-            t.Equals(vu1.state().vi[4], 4,
+-                     "JR immediately after a VI write should branch using the previous VI value");
++        tc.Run("JR and JALR use the VI value written in the preceding delay slot", [](TestCase &t)
++        {
++            for (bool link : {false, true})
++            {
++                Vu1Fixture fx;
++                t.IsTrue(fx.initialize(), "VU1 fixture should initialize");
++
++                const uint32_t jump = link ? (0x25u << 25) | (5u << 16) | (1u << 11)
++                                           : makeVuJr(1u);
++                writeVuInstructionPair(fx.code, 0u, makeVuBranch(2), kVuUpperNop);
++                writeVuInstructionPair(fx.code, 8u, makeVuIaddiu(1u, 0u, 7), kVuUpperNop);
++                writeVuInstructionPair(fx.code, 24u, jump, kVuUpperNop);
++                writeVuInstructionPair(fx.code, 32u, makeVuIaddiu(2u, 0u, 2), kVuUpperNop);
++                writeVuInstructionPair(fx.code, 40u, makeVuIaddiu(3u, 0u, 3), kVuUpperNop);
++                writeVuInstructionPair(fx.code, 48u, makeVuIaddiu(4u, 0u, 4), kVuUpperNop);
++                writeVuInstructionPair(fx.code, 56u, makeVuIaddiu(6u, 0u, 6), kVuUpperNop);
++
++                VU1Interpreter vu1;
++                vu1.state().vi[1] = 6;
++                vu1.execute(fx.code, PS2_VU1_CODE_SIZE,
++                            fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem,
++                            0u, 0u, 0u, 5u);
++
++                t.Equals(vu1.state().vi[2], 2, "the jump should execute its delay-slot pair");
++                t.Equals(vu1.state().vi[3], 0, "the jump should skip its fallthrough");
++                t.Equals(vu1.state().vi[4], 0, "the jump should skip the old VI target");
++                t.Equals(vu1.state().vi[6], 6, "the jump should reach the current VI target");
++                t.Equals(vu1.state().vi[5], link ? 5 : 0, "only JALR should write the link");
++            }
+         });

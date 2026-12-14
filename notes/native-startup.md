@@ -478,3 +478,25 @@ Entry `0x0288` still hit the 65,536-cycle budget in 213 of the 508 sampled
 calls. The next check is the counter feeding its `IBNE` at `0x0DE0`.
 Local replay labels `coordinator-postfade-vu-cycles-20261213` and
 `coordinator-postfade-vu-retire-20261213`.
+
+### Verified VU register jump targets
+
+Apply the [VU register jump patch](../patches/ps2recomp-vu-register-jump-target.patch)
+from the pinned PS2Recomp source root. JR and JALR read the current VI
+register value. Conditional branches retain their existing backup rule.
+The focused test writes a new VI value in a branch delay slot and checks
+the immediately following register jump, its delay slot, and JALR's link.
+The original runtime failed this test. The patched VU suites passed 91/91.
+
+In the wooded-path replay, the instruction at `0x0138` writes the address
+used by the JR at `0x0170`. The original runtime dispatched to `0x0DA0`
+and repeated the same countdown. The corrected target is `0x10C0`.
+[PCSX2 register jump implementation](https://github.com/PCSX2/pcsx2/blob/v2.8.2/pcsx2/VUops.cpp#L1503-L1523)
+
+On the same Windows host and graphics settings, 213 of 508 matched VU1
+calls hit their cycle limit before the change. All 508 ended afterward.
+Median VIF1 store time across fields 2241–2280 fell from 349.1 to 79.1 ms.
+Fields 750, 753, and 2160 matched in GS registers, RGBA, and VRAM. At
+field 2251, the corrected replay shows the character on the wooded path.
+Post-fade reference parity and smooth audio remain unverified. Local replay
+`coordinator-postfade-vu-live-jump-20261214`.
