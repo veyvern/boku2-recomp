@@ -2,7 +2,13 @@
 
 ## Status
 
-Static feasibility analysis and the first build-specific function map are complete. [Identity 2’s function map](notes/function-map.md) and [Identity 3’s pinned PS2Recomp review](notes/ps2recomp-support.md) cover the executable and the first vector-code upload. The C++ baseline is selected. The [vector launch trace](notes/vector-launch.md) links the upload initializer to an `MSCAL 0` builder through a shared flag. The [synthetic upload regression](notes/vif1-upload-test.md) passed four cases against pinned PS2Recomp source. Build and verification work is tracked in the [private Windows port repository](https://github.com/veyvern/boku2-windows-port). Commit project-owned port source, build files, tests, and milestone notes here as they are produced. Keep the original disc image, extracted game files, firmware, and private local artifacts outside version control.
+I’m building a native x64 Windows port of the original Japanese release of Boku no Natsuyasumi 2. The port recompiles the game’s Emotion Engine code to C++, uses targeted BIOS services during early boot, and runs the original disc IOP modules in the built-in runtime. PCSX2 is used as a development reference.
+
+The current Windows build boots from the original disc image, loads the disc IOP modules, renders the title screen, and advances into the wooded-path attract scene. This is a development build. Playable input, cutscenes, and a save/load round trip still need end-to-end verification. Game data, firmware, and local captures stay outside the repository. [Startup and verification notes](notes/native-startup.md)
+
+### Performance checkpoint
+
+In two matched native replays on a Ryzen 7 7435HS, the VU1 write-slot change improved wooded-scene speed from 10.32 to 11.88 and from 11.04 to 11.72 guest fields per second. Matching rendered pixels and source PCM were preserved across the native runs. Audio still recorded 14 underrun starts in each measured interval. PCSX2 advanced at full speed in the same scene with its normal speed limiter. The native 640×448 async CPU GS and PCSX2 D3D12 render paths differ. [Benchmark and settings](notes/native-startup.md#verified-vu-integer-and-accumulator-write-occupancy)
 
 ## Verified function-map checkpoint
 
@@ -12,7 +18,7 @@ Static feasibility analysis and the first build-specific function map are comple
 
 The [Windows GS smoke test](notes/windows-gs-smoke.md) verified 2,048 pixels of an original synthetic frame through the pinned C++ CPU backend. The x64 build also displayed the frame in a Win32 window and matched five client pixel samples.
 
-The [first native Windows startup](notes/native-startup.md) built the translated title and reached the guest entry. The [callback stack fix](notes/native-startup.md#callback-stack-fix) passes 49 focused tests and advances startup past syscall `0x83`. The [SIF startup fix](notes/native-startup.md#native-sif-startup-fix) clears the original polling loop, the [cold-boot IOP Heap bind](notes/native-startup.md#native-cold-boot-bind-fix) wakes the main EE thread, and CDVD Init and both [cold SCMD replies](notes/native-startup.md#cdvd-scmd-before-the-first-iop-reboot) match the reference. The native build delivers the [first IOP reset request](notes/native-startup.md#first-iop-reboot-request) and waits for reboot completion. The menu and reference VU1 launch remain unverified.
+The [first native Windows startup](notes/native-startup.md) built the translated title and reached the guest entry. The [callback stack fix](notes/native-startup.md#callback-stack-fix) passes 49 focused tests and advances startup past syscall `0x83`. The [SIF startup fix](notes/native-startup.md#native-sif-startup-fix) clears the original polling loop, the [cold-boot IOP Heap bind](notes/native-startup.md#native-cold-boot-bind-fix) wakes the main EE thread, and CDVD Init and both [cold SCMD replies](notes/native-startup.md#cdvd-scmd-before-the-first-iop-reboot) match the reference. The native build delivers the [first IOP reset request](notes/native-startup.md#first-iop-reboot-request) and waits for reboot completion. Later native runs reach the title overlay and wooded-path attract scene.
 
 ## Local input and exact build
 
@@ -50,8 +56,8 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 ## Next milestones
 
-[Related ports and protocol references](notes/related-ports.md) lists source comparisons for the current RPC work and later asset and graphics checks.
+1. Reduce VU1 execution time and measure the remaining EE cost in the wooded-path scene. Recheck guest speed, field-matched output, and audio underruns before publishing performance changes.
+2. Verify controller input through the title screen and into gameplay. Compare a representative gameplay scene and a movie against PCSX2.
+3. Verify save and reload with an isolated memory card and document the native build and launch steps.
 
-1. Complete IOP module registration. The [native Windows replay relocates and starts `SIO2MAN.IRX`](notes/native-startup.md#verified-loadcore-irx-placement), but LOADFILE still returns module ID zero.
-2. On an instrumented PS2 reference, verify that VIF1 receives the separate `MSCAL 0` after the upload, with tag transfer enabled and the expected code in slot 0. Use the four passing synthetic cases as the upload regression baseline.
-3. Compare one representative scene and movie. Then verify pad input, audio streaming, and a save/reload round trip. Commit port code, tests, and the milestone result together when practical. Record the build and verification results and link the next open check.
+[Related ports and protocol references](notes/related-ports.md)
