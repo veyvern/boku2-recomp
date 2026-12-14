@@ -51,6 +51,8 @@ This is an independent fan project maintained by [veyvern](https://github.com/ve
 
 In two matched native replays on a Ryzen 7 7435HS, the VU1 write-slot change improved wooded-scene speed from 10.32 to 11.88 and from 11.04 to 11.72 guest fields per second. Matching rendered pixels and source PCM were preserved across the native runs. Audio still recorded 14 underrun starts in each measured interval. PCSX2 advanced at full speed in the same scene with its normal speed limiter. The native 640×448 async CPU GS and PCSX2 D3D12 render paths differ. [Benchmark and settings](notes/native-startup.md#verified-vu-integer-and-accumulator-write-occupancy)
 
+The next VU1 store-retirement change raised the same scene from 11.76 to 12.05 and from 11.20 to 11.80 guest fields per second in opposite-order runs. Matching captures and PCM were preserved, with 14 underrun starts per run. [Store retirement benchmark](notes/native-startup.md#verified-vu-store-retirement-scan)
+
 ## Development
 
 Use the pinned PS2Recomp revision and apply the port patches in the documented order. The startup notes record the Windows build, local disc input, and replay checks. [Build and patch notes](notes/native-startup.md)

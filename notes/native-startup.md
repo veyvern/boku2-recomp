@@ -612,3 +612,24 @@ These are clock-based rates over visually matched scene segments.
 Backend, exact field boundaries, and audio instrumentation differ.
 Local evidence is in the sparse-write-bank replay and the PCSX2 aligned
 capture folders listed in HANDOFF.md.
+
+### Verified VU store retirement scan
+
+Apply the [store retirement patch](../patches/ps2recomp-vu-store-retirement-scan.patch)
+after the VI/ACC occupancy patch. One lower instruction can enqueue a store
+per pair, and the next cycle commits it before XGKICK reads VU memory.
+Retirement stops at the first invalid slot, preserving queue layout and cycle
+order. All 93 VU checks passed, including the PATH1 store visibility check.
+All five original-disc IOP suites passed with library SHA-256
+227ED17D8577A14810FE68DDBC1531B141EFBDB8A1FB8F9C0BB1ED2848D4CEEC.
+
+On the Ryzen 7 7435HS Windows host with async CPU GS, automatic raster
+workers, and OpenGL at 640×448, opposite-order comparisons over fields
+2240–2280 improved from 11.76 to 12.05 and from 11.20 to 11.80 guest
+fields/s. Median time for the sampled 3,885-cycle calls at 0x0530 fell
+from 620 to 586 µs and from 607.5 to 586.5 µs. Each pair matched all
+508 VU call records and every common RGBA, GS register, and VRAM capture.
+The common source PCM matched across 2,041,856 and 2,049,536 stereo frames
+respectively. Delivered source PCM rose from 9,481 to 9,715 and from
+9,034 to 9,519 frames/s. Each measured interval had 14 underrun starts
+and zero latency drops. Local replay `coordinator-vu0530-store-retirement-20261214`.
