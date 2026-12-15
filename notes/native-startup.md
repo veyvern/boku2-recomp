@@ -722,3 +722,18 @@ control across 508 VU trace records, 38 common captures, and 2,045,952
 source PCM stereo frames. The standalone patch is the SIO2 fix. The
 separate native Start diagnostic uses an experimental VBlank callback and
 host input connection that still require integration.
+
+### New Game and diary scene callbacks
+
+Merge the [EE entry seeds](../ee-entry-seeds.csv) into the title's function map
+before recompiling the pinned ELF. The new ranges cover five callbacks from
+the original tables at 0x0026E5B0 and 0x0026E5D0. Their boundaries stop before
+the next callback or existing entry.
+
+The native replay first stopped at 0x001B6E50 when selecting New Game and at
+0x001B6E70 when confirming the diary. The pinned recompiler produced identical
+callback code from the combined seeds and the focused test inputs. With all
+five entries linked, a deliberate Start followed by New Game and diary
+confirmation displayed the August 1 card and ferry opening. The replay reached
+guest field 4600 with no missing-target report. All five Release IOP suites
+passed. This validation used a local controller diagnostic.
