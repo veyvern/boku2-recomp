@@ -1,0 +1,38 @@
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -8,6 +8,7 @@
+ #include <cstring>
+ #include <iostream>
+ #include <limits>
++#include <optional>
+ #include <stdexcept>
+
+ namespace
+@@ -1780,14 +1781,21 @@
+             dispatchIrq(false, 9u + timer);
+         }
+     }
+-    std::deque<EeEvent> pending;
++    std::optional<std::deque<EeEvent>> pending;
+     {
+         std::lock_guard lock(m_eventMutex);
+-        pending.swap(m_events);
+-    }
+-    for (const EeEvent &event : pending)
+-    {
+-        processEvent(event);
++        if (!m_events.empty())
++        {
++            pending.emplace();
++            pending->swap(m_events);
++        }
++    }
++    if (pending)
++    {
++        for (const EeEvent &event : *pending)
++        {
++            processEvent(event);
++        }
+     }
+
+     {
