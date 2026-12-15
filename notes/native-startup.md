@@ -737,3 +737,25 @@ five entries linked, a deliberate Start followed by New Game and diary
 confirmation displayed the August 1 card and ferry opening. The replay reached
 guest field 4600 with no missing-target report. All five Release IOP suites
 passed. This validation used a local controller diagnostic.
+
+### EE event queue during the ferry opening
+
+Apply [the EE event batch patch](../patches/ps2recomp-ee-event-batch.patch)
+after the previous scheduler patches. The EE dispatcher allocates a temporary
+deque only when it has queued events. Timer IRQ handling, FIFO dispatch,
+the checkpoint publication, and preemption retain their order.
+
+On the Ryzen 7 7435HS with async CPU GS at 640×448, the same executable
+traversed the exterior-to-wake shot in 38.28 to 30.93 seconds and
+45.17 to 30.92 seconds in opposite run orders. The cut was within one field
+across the four replays. Aligned source audio matched and all four runs
+recorded 127 underrun starts. On the retained build with fewer probes the
+same stretch took 24.65 seconds, with 126 underrun starts. PCSX2 v2.8.2
+ran the comparable stretch in about six seconds. Host A/V cue drift
+remains unmeasured.
+
+The queue allocation and dispatch regression, 51 scheduler tests, and all
+five IOP suites passed. The retained native replay displayed the ferry
+shots at the expected guest landmarks. The minor differences between
+asynchronous display samples are recorded separately from the guest cut
+timing and source audio checks.
