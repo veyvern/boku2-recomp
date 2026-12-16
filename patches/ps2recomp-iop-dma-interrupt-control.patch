@@ -1,0 +1,109 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -696,7 +696,7 @@
+         // Not that good to use exception handling for control flow but will do for now
+         void servicePendingDmaInterrupts()
+         {
+-            if (servicingDmaInterrupts || pendingDmaInterrupts.empty())
++            if (servicingDmaInterrupts || memory.interruptControl() == 0u || pendingDmaInterrupts.empty())
+                 return;
+ 
+             servicingDmaInterrupts = true;
+diff --git a/ps2xIOP/tests/iop_emulator_tests.cpp b/ps2xIOP/tests/iop_emulator_tests.cpp
+--- a/ps2xIOP/tests/iop_emulator_tests.cpp
++++ b/ps2xIOP/tests/iop_emulator_tests.cpp
+@@ -1268,6 +1268,84 @@
+         if (!value)
+             std::cerr << "FAIL: " << message << '\n';
+         return value;
++    }
++
++    bool testSpuDmaCriticalSection(bool masked)
++    {
++        constexpr uint32_t module = 0x100u;
++        constexpr uint32_t load = 0x10000u;
++        constexpr uint32_t results = load + 0x300u;
++        constexpr uint32_t stub = load + 0x194u;
++        const auto jal = [](uint32_t target) { return 0x0C000000u | (target >> 2u); };
++        const uint32_t entry[] = {
++            0x27BDFFE0u, 0xAFBF001Cu,                     // Save ra.
++            0x3C100001u, 0x36100300u,                     // s0 = results.
++            0x24040024u, 0x00002821u,                     // IRQ 0x24, mode 0.
++            0x3C060001u, 0x34C60100u, 0x02003821u,        // Handler at load+0x100, argument = results.
++            jal(stub), 0u, 0xAE020000u,                  // RegisterIntrHandler, record status.
++            0x24040024u, jal(stub + 8u), 0u, 0xAE020004u, // EnableIntr, record status.
++            0x2604000Cu, masked ? jal(stub + 16u) : 0u, 0u, // CpuSuspendIntr(&savedControl), or nop.
++            0xAE020008u,                                  // Suspend status.
++            0x24090001u, 0xAE090010u,                     // phase = 1, before the IRQ count sample.
++            0x3C08BF80u, 0x3C090001u, 0x35290400u,        // SPU0 DMA MADR = load+0x400.
++            0xAD0910C0u,
++            0x3C090001u, 0x35290010u, 0xAD0910C4u,        // BCR = one block, 16 words.
++            0x3C090100u, 0x35290201u, 0xAD0910C8u,        // CHCR = start, RAM to SPU.
++            0x240A0100u,                                  // 256 iterations, 768 cycles.
++            0x254AFFFFu, 0x1540FFFEu, 0u,                 // --t2; bnez t2, loop; nop.
++            0x8E090014u, 0u, 0xAE090018u,                 // Snapshot handler count before resume.
++            0x24090002u, 0xAE090010u,                     // phase = 2, about to restore interrupts.
++            0x8E04000Cu, 0u, masked ? jal(stub + 24u) : 0u, 0u, // CpuResumeIntr(savedControl), or nop.
++            0xAE02001Cu,                                  // Resume status.
++            0x8FBF001Cu, 0x00001021u, 0x03E00008u, 0x27BD0020u,
++        };
++        const uint32_t handler[] = {
++            0x8C880014u, 0u, 0x25080001u, 0xAC880014u, // ++handlerCount.
++            0x8C880010u, 0u, 0xAC880020u,               // Record phase at IRQ dispatch.
++            0x24020001u, 0x03E00008u, 0u,
++        };
++        const uint32_t imports[] = {
++            0x41E00000u, 0u, 0x00000101u, 0x72746E69u, 0x006E616Du, // intrman 1.1
++            0x03E00008u, 0x24000004u,                               // RegisterIntrHandler
++            0x03E00008u, 0x24000006u,                               // EnableIntr
++            0x03E00008u, 0x24000011u,                               // CpuSuspendIntr
++            0x03E00008u, 0x24000012u,                               // CpuResumeIntr
++            0u, 0u,
++        };
++
++        TestHost host;
++        writeMinimalIrx(host, module);
++        ProgramHeader program{};
++        std::memcpy(&program, host.guest.data() + module + sizeof(ElfHeader), sizeof(program));
++        program.filesz = 0x1C0u;
++        program.memsz = 0x440u;
++        std::memcpy(host.guest.data() + module + sizeof(ElfHeader), &program, sizeof(program));
++        auto *segment = host.guest.data() + module + 0x100u;
++        std::memcpy(segment, entry, sizeof(entry));
++        std::memcpy(segment + 0x100u, handler, sizeof(handler));
++        std::memcpy(segment + 0x180u, imports, sizeof(imports));
++
++        IopSubsystem iop(host);
++        const auto loaded = iop.loadModuleBuffer(module);
++        iop.runEeCycles(4096u);
++        std::array<uint32_t, 9> observed{};
++        if (!expect(loaded.moduleId > 0 && loaded.startResult == 0 &&
++                    iop.readMemory(results, observed.data(), sizeof(observed)), "probe module must run and expose its results") ||
++            !expect(observed[0] == 0u && observed[1] == 0u && observed[2] == 0u &&
++                    observed[3] == (masked ? 1u : 0u) && observed[4] == 2u && observed[7] == 0u,
++                    "IRQ setup and the selected interrupt-control path must complete"))
++            return false;
++        if (!masked)
++            return expect(observed[6] == 1u && observed[5] == 1u && observed[8] == 1u,
++                          "unmasked SPU0 DMA IRQ must run exactly once before the count sample");
++        if (observed[6] != 0u)
++        {
++            std::cerr << "FAIL: SPU0 DMA IRQ ran inside CpuSuspendIntr (count before resume = "
++                      << observed[6] << ", handler phase = " << observed[8] << ")\n";
++            return false;
++        }
++        return expect(observed[5] == 1u && observed[8] == 2u,
++                      "the deferred SPU0 DMA IRQ must run exactly once after CpuResumeIntr");
+     }
+ 
+     bool testCdvdDma3()
+@@ -1509,6 +1587,8 @@
+ 
+ int main()
+ {
++    if (!testSpuDmaCriticalSection(false) || !testSpuDmaCriticalSection(true))
++        return 1;
+     if (!testLoadcoreModuleRegistration() || !testCdvdDma3())
+         return 1;
+     if (!expect(fileioTransport(), "FILEIO and LOADFILE must bind their disc servers, with FILEIO results delivered after RPC_END"))
