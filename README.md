@@ -15,7 +15,7 @@
 
 ## Overview
 
-This project brings Boku no Natsuyasumi 2 to Windows using the original Japanese PlayStation 2 disc. The current native build loads the disc modules, renders the title screen, and reaches the wooded-path attract scene. Playable input, cutscenes, and save/load still need end-to-end verification. [Startup and verification notes](notes/native-startup.md)
+This project brings Boku no Natsuyasumi 2 to Windows using the original Japanese PlayStation 2 disc. The native runner loads the disc modules, opens the title menu, and renders the August 1 ferry opening. A local controller-enabled build clears the bedroom dialogue and verifies Boku's first controllable movement. Full-speed playback, sustained gameplay, and diary save/load remain open. [Startup and verification notes](notes/native-startup.md)
 
 ## What the port adds
 
@@ -43,7 +43,7 @@ This is an independent fan project maintained by [veyvern](https://github.com/ve
 
 | Platform | Status |
 | --- | --- |
-| Windows 11 x64 | Development build verified through the title screen and wooded-path attract scene |
+| Windows 11 x64 | Development build verified through the ferry opening and first controllable bedroom scene with a local controller build |
 | Other platforms | Untested |
 
 
@@ -58,6 +58,15 @@ MSVC link-time optimization for the VU interpreter improved the same scene from 
 Four-lane SIMD lowered the median time of the hot VU1 call in all three replays. Guest speed rose to 13.93 and 14.12 fields per second in two replays and held at 13.17 in the third. Rendered pixels and source PCM matched, and each interval still had 14 audio underrun starts. [SIMD benchmark](notes/native-startup.md#verified-x64-simd-vu-operand-normalization)
 
 Reusing normalized FMAC operands advanced the scene from 14.12 to 14.53 and from 13.45 to 15.44 guest fields per second in two comparisons against SIMD alone. Frames and source PCM matched. Audio still had 14 underrun starts in each measured interval. [FMAC benchmark](notes/native-startup.md#verified-fmac-reuse-of-normalized-operands)
+
+An experimental VU1 loop-carry path improved the wooded scene over guest fields 2240–2280 in both run orders. Each comparison used the same Windows x64 executable, neutral input, and the async CPU GS with OpenGL presentation.
+
+| Run order | Carry off | Carry on | Audio underrun starts, off → on |
+| --- | ---: | ---: | ---: |
+| Off then on | 15.47 fields/s | 18.87 fields/s | 14 → 11 |
+| On then off | 17.38 fields/s | 19.35 fields/s | 13 → 13 |
+
+Field-2251 RGBA and VRAM matched byte for byte, common source PCM matched, and neither pair recorded audio drops in the measured window. The control varied between runs, and the scene remains below the 59.94 fields/s target. The optimization is pending cross-scene verification before release.
 
 ## Development
 
@@ -114,8 +123,8 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 ### Next milestones
 
-1. Reduce VU1 execution time and measure the remaining EE cost in the wooded-path scene. Recheck guest speed, field-matched output, and audio underruns before publishing performance changes.
-2. Verify controller input through the title screen and into gameplay. Compare a representative gameplay scene and a movie against PCSX2.
+1. Reduce shared VU1 and EE runtime costs. Use the wooded path, ferry, and bedroom as benchmark windows for guest speed, field-matched output, and audio underruns.
+2. Verify sustained traversal and diary save/load. Compare gameplay and cutscene timing against PCSX2.
 3. Verify save and reload with an isolated memory card and document the native build and launch steps.
 
 ## Credits

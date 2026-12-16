@@ -759,3 +759,25 @@ five IOP suites passed. The retained native replay displayed the ferry
 shots at the expected guest landmarks. The minor differences between
 asynchronous display samples are recorded separately from the guest cut
 timing and source audio checks.
+
+### Original IOP DMA delivery during interrupt suspension
+
+Apply the [IOP DMA interrupt-control patch](../patches/ps2recomp-iop-dma-interrupt-control.patch)
+after the original-disc IOP and SIO2 patches. A due DMA interrupt stays pending
+while global IOP interrupt delivery is suspended. The original guest handler
+can run when the guest resumes interrupts.
+
+The original sound driver updates its refill queue inside an interrupt-suspended
+section. The earlier native replay called a completion handler twice for the
+same ticket and underflowed the pending-byte counter. The focused SPU DMA test
+observed one callback during suspension on the earlier runtime. With the guard,
+it observed zero during suspension and exactly one after resume. The unmasked
+control and all five IOP suites passed.
+
+Two guarded replays cleared the room dialogue. The local pressure-enabled
+controller build then held Boku's position fixed through 90 neutral PADMAN
+polls. A deliberate Cross press moved him 105.59 world units, and both PADMAN
+buffers reported the press and its release. Fields 24280–24480 advanced at
+7.07 fields/s, with 61 underrun starts across the five complete audio buckets.
+The gameplay capture establishes movement in this scene. Sustained traversal
+and diary save/load remain untested.
