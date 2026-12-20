@@ -59,6 +59,15 @@ Four-lane SIMD lowered the median time of the hot VU1 call in all three replays.
 
 Reusing normalized FMAC operands advanced the scene from 14.12 to 14.53 and from 13.45 to 15.44 guest fields per second in two comparisons against SIMD alone. Frames and source PCM matched. Audio still had 14 underrun starts in each measured interval. [FMAC benchmark](notes/native-startup.md#verified-fmac-reuse-of-normalized-operands)
 
+An experimental VU1 loop-carry path improved the wooded scene over guest fields 2240–2280 in both run orders. Each comparison used the same Windows x64 executable, neutral input, and the async CPU GS with OpenGL presentation.
+
+| Run order | Carry off | Carry on | Audio underrun starts, off → on |
+| --- | ---: | ---: | ---: |
+| Off then on | 15.47 fields/s | 18.87 fields/s | 14 → 11 |
+| On then off | 17.38 fields/s | 19.35 fields/s | 13 → 13 |
+
+Field-2251 RGBA and VRAM matched byte for byte, common source PCM matched, and neither pair recorded audio drops in the measured window. The control varied between runs, and the scene remains below the 59.94 fields/s target. The optimization is pending cross-scene verification before release.
+
 ## Development
 
 Use the pinned PS2Recomp revision and apply the port patches in the documented order. The startup notes record the Windows build, local disc input, and replay checks. [Build and patch notes](notes/native-startup.md)
