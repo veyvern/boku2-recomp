@@ -738,6 +738,20 @@ confirmation displayed the August 1 card and ferry opening. The replay reached
 guest field 4600 with no missing-target report. All five Release IOP suites
 passed. This validation used a local controller diagnostic.
 
+### Fresh runner reaches the pier
+
+A fresh Windows x64 MSVC Release build reproduced the neutral August 1
+opening on the local Japanese disc. The runner reached stable scene
+0x00260480, previous scene 0x00260690, at guest field 18496. Boku's position
+(-544, 0, 443, 0) matched the retained PCSX2 pier checkpoint. A captured
+native frame showed the arrival at the dock. Both guest pad buffers
+advanced with neutral input throughout the opening watch.
+
+The runner exited normally, and the disposable blank memory card was
+unchanged. The same linked IOP library passed all five Release test suites.
+This checkpoint covers arrival at the pier. Fresh-build bedroom movement,
+ordinary diary save and cold reload remain open.
+
 ### EE event queue during the ferry opening
 
 Apply [the EE event batch patch](../patches/ps2recomp-ee-event-batch.patch)
