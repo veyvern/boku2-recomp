@@ -15,7 +15,7 @@
 
 ## Overview
 
-This project brings Boku no Natsuyasumi 2 to Windows using the original Japanese PlayStation 2 disc. The native runner loads the disc modules, opens the title menu, and renders the August 1 ferry opening. A local controller-enabled build clears the bedroom dialogue and verifies Boku's first controllable movement. Full-speed playback, sustained gameplay, and diary save/load remain open. [Startup and verification notes](notes/native-startup.md)
+This project brings Boku no Natsuyasumi 2 to Windows using the original Japanese PlayStation 2 disc. A fresh native build loads the original disc modules and reaches the pier after the August 1 ferry opening. An earlier controller-enabled build cleared the bedroom dialogue and verified Boku's first controllable movement. Full-speed playback, sustained gameplay, and diary save/load remain open. [Startup and verification notes](notes/native-startup.md)
 
 ## What the port adds
 
@@ -43,7 +43,7 @@ This is an independent fan project maintained by [veyvern](https://github.com/ve
 
 | Platform | Status |
 | --- | --- |
-| Windows 11 x64 | Development build verified through the ferry opening and first controllable bedroom scene with a local controller build |
+| Windows 11 x64 | Fresh build verified through the pier arrival. An earlier local controller build verified bedroom movement |
 | Other platforms | Untested |
 
 
