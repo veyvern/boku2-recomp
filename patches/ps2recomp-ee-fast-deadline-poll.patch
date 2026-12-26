@@ -1,0 +1,50 @@
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <cstdlib>
+ #include <cstring>
+ #include <iostream>
+ #include <limits>
+@@ -16,6 +17,16 @@
+ namespace
+ {
+     constexpr int kBootMainPriority = 1;
++
++    bool fastDeadlinePollEnabled() noexcept
++    {
++        static const bool enabled = []() noexcept
++        {
++            const char *v = std::getenv("PS2X_FAST_DEADLINE_POLL");
++            return v && v[0] == '1' && v[1] == '\0';
++        }();
++        return enabled;
++    }
+     bool isInterruptInvocation(GuestInvocationKind kind)
+     {
+         return kind == GuestInvocationKind::Interrupt || kind == GuestInvocationKind::Alarm;
+@@ -132,6 +143,7 @@
+         m_events.clear();
+         m_deadlines.clear();
+         m_pendingInvocations.clear();
++        updateNextDeadline();
+     }
+     m_eventSequence = 0;
+     m_invocationSequence = 0;
+@@ -1819,6 +1831,14 @@
+ {
+     for (;;)
+     {
++        if (fastDeadlinePollEnabled())
++        {
++            const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
++            if (nextEventCycle == 0u || m_eeCycle < nextEventCycle)
++            {
++                return;
++            }
++        }
+         std::vector<ScheduledEvent> due;
+         std::chrono::steady_clock::time_point pacingDeadline{};
+         {
