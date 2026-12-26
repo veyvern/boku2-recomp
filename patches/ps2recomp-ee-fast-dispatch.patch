@@ -1,0 +1,192 @@
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -5,7 +5,10 @@
+ #include "ps2x/iop/iop_subsystem.h"
+ 
+ #include <algorithm>
++#include <array>
++#include <atomic>
+ #include <cassert>
++#include <cstdlib>
+ #include <cstring>
+ #include <iostream>
+ #include <limits>
+@@ -16,6 +19,50 @@
+ namespace
+ {
+     constexpr int kBootMainPriority = 1;
++
++    bool fastDispatchEnabled() noexcept
++    {
++        static const bool enabled = []() noexcept
++        {
++            const char *v = std::getenv("PS2X_FAST_DISPATCH");
++            return v && v[0] == '1' && v[1] == '\0';
++        }();
++        return enabled;
++    }
++
++    struct FastDispatchCacheEntry
++    {
++        uint32_t pc = 0u;
++        PS2Runtime::RecompiledFunction fn = nullptr;
++    };
++
++    struct FastDispatchCache
++    {
++        static constexpr size_t kSize = 256u;
++        std::array<FastDispatchCacheEntry, kSize> entries{};
++    };
++
++    std::atomic<uint64_t> g_fastDispatchCacheEpoch{1u};
++    thread_local const EeScheduler *t_fastDispatchCacheOwner = nullptr;
++    thread_local uint64_t t_fastDispatchCacheEpoch = 0u;
++    thread_local FastDispatchCache t_fastDispatchCache{};
++
++    FastDispatchCache &getFastDispatchCache(const EeScheduler *owner) noexcept
++    {
++        const uint64_t epoch = g_fastDispatchCacheEpoch.load(std::memory_order_acquire);
++        if (t_fastDispatchCacheOwner != owner || t_fastDispatchCacheEpoch != epoch)
++        {
++            t_fastDispatchCache.entries.fill(FastDispatchCacheEntry{});
++            t_fastDispatchCacheOwner = owner;
++            t_fastDispatchCacheEpoch = epoch;
++        }
++        return t_fastDispatchCache;
++    }
++
++    void invalidateFastDispatchCache() noexcept
++    {
++        g_fastDispatchCacheEpoch.fetch_add(1u, std::memory_order_release);
++    }
+     bool isInterruptInvocation(GuestInvocationKind kind)
+     {
+         return kind == GuestInvocationKind::Interrupt || kind == GuestInvocationKind::Alarm;
+@@ -94,6 +141,7 @@
+ 
+ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+ {
++    invalidateFastDispatchCache();
+     m_executorThread = std::this_thread::get_id();
+     m_rdram = rdram;
+     m_readyQueues = {};
+@@ -282,7 +330,31 @@
+             continue;
+         }
+ 
+-        if (!m_runtime.hasFunction(context.pc))
++        PS2Runtime::RecompiledFunction function = nullptr;
++        if (fastDispatchEnabled())
++        {
++            FastDispatchCache &cache = getFastDispatchCache(this);
++            FastDispatchCacheEntry &slot = cache.entries[(context.pc >> 2u) & (FastDispatchCache::kSize - 1u)];
++            if (slot.pc == context.pc)
++            {
++                function = slot.fn;
++            }
++            else if (m_runtime.hasFunction(context.pc))
++            {
++                function = m_runtime.lookupFunction(context.pc);
++                if (function != nullptr)
++                {
++                    slot.pc = context.pc;
++                    slot.fn = function;
++                }
++            }
++        }
++        else if (m_runtime.hasFunction(context.pc))
++        {
++            function = m_runtime.lookupFunction(context.pc);
++        }
++
++        if (function == nullptr)
+         {
+             if (!running->invocations.empty())
+             {
+@@ -301,10 +373,85 @@
+             }
+             continue;
+         }
+-        PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
+ 
+         if (checkpointDue(kGuestDispatchCycles))
+         {
++            continue;
++        }
++
++        if (fastDispatchEnabled() && running->invocations.empty() && m_pendingInvocations.empty())
++        {
++            FastDispatchCache &cache = getFastDispatchCache(this);
++            const int runningId = running->id;
++            try
++            {
++                m_insideInterrupt = false;
++                m_guestExecuting.store(true, std::memory_order_release);
++                for (;;)
++                {
++                    function(m_rdram, &context, &m_runtime);
++
++                    const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
++                    if ((nextEventCycle != 0u && m_eeCycle >= nextEventCycle) ||
++                        m_pendingEeTimerInterrupts != 0u ||
++                        m_rescheduleRequested ||
++                        m_checkpointPending.load(std::memory_order_acquire) ||
++                        m_stopRequested.load(std::memory_order_acquire) ||
++                        m_currentThreadId != runningId ||
++                        context.pc == 0u ||
++                        !running->invocations.empty() ||
++                        !m_pendingInvocations.empty() ||
++                        running->resumeCompletion ||
++                        m_debugPublishCountdown == 0u)
++                    {
++                        break;
++                    }
++
++                    --m_debugPublishCountdown;
++                    publishDebugContext(context);
++
++                    FastDispatchCacheEntry &slot = cache.entries[(context.pc >> 2u) & (FastDispatchCache::kSize - 1u)];
++                    if (slot.pc == context.pc)
++                    {
++                        function = slot.fn;
++                    }
++                    else
++                    {
++                        if (!m_runtime.hasFunction(context.pc))
++                        {
++                            break;
++                        }
++                        function = m_runtime.lookupFunction(context.pc);
++                        if (function == nullptr)
++                        {
++                            break;
++                        }
++                        slot.pc = context.pc;
++                        slot.fn = function;
++                    }
++
++                    if (checkpointDue(kGuestDispatchCycles))
++                    {
++                        break;
++                    }
++                }
++                m_guestExecuting.store(false, std::memory_order_release);
++                m_insideInterrupt = false;
++            }
++            catch (const EeDispatcherTransfer &)
++            {
++                m_guestExecuting.store(false, std::memory_order_release);
++                m_insideInterrupt = false;
++            }
++            catch (...)
++            {
++                m_guestExecuting.store(false, std::memory_order_release);
++                m_running.store(false, std::memory_order_release);
++                publishSnapshot();
++                throw;
++            }
++
++            processPendingEvents();
+             continue;
+         }
+ 
