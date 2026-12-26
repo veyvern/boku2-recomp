@@ -1,20 +1,20 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index e3d2c65..bb602b6 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -5,7 +5,10 @@
+@@ -6,6 +6,8 @@
  #include "ps2x/iop/iop_subsystem.h"
  
  #include <algorithm>
 +#include <array>
 +#include <atomic>
  #include <cassert>
-+#include <cstdlib>
- #include <cstring>
- #include <iostream>
- #include <limits>
-@@ -16,6 +19,50 @@
- namespace
- {
-     constexpr int kBootMainPriority = 1;
+ #include <cstdio>
+ #include <cstdlib>
+@@ -39,6 +41,50 @@ namespace
+         }();
+         return enabled;
+     }
 +
 +    bool fastDispatchEnabled() noexcept
 +    {
@@ -62,7 +62,7 @@
      bool isInterruptInvocation(GuestInvocationKind kind)
      {
          return kind == GuestInvocationKind::Interrupt || kind == GuestInvocationKind::Alarm;
-@@ -94,6 +141,7 @@
+@@ -134,6 +180,7 @@ EeScheduler::~EeScheduler()
  
  void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
  {
@@ -70,7 +70,7 @@
      m_executorThread = std::this_thread::get_id();
      m_rdram = rdram;
      m_readyQueues = {};
-@@ -282,7 +330,31 @@
+@@ -335,7 +382,31 @@ void EeScheduler::run()
              continue;
          }
  
@@ -103,7 +103,7 @@
          {
              if (!running->invocations.empty())
              {
-@@ -301,10 +373,85 @@
+@@ -354,13 +425,88 @@ void EeScheduler::run()
              }
              continue;
          }
@@ -111,9 +111,9 @@
  
          if (checkpointDue(kGuestDispatchCycles))
          {
-+            continue;
-+        }
-+
+             continue;
+         }
+ 
 +        if (fastDispatchEnabled() && running->invocations.empty() && m_pendingInvocations.empty())
 +        {
 +            FastDispatchCache &cache = getFastDispatchCache(this);
@@ -187,6 +187,9 @@
 +            }
 +
 +            processPendingEvents();
-             continue;
-         }
- 
++            continue;
++        }
++
+         try
+         {
+             m_insideInterrupt = !running->invocations.empty() && isInterruptInvocation(running->invocations.back().kind);

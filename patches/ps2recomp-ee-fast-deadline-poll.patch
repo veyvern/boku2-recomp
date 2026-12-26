@@ -1,17 +1,11 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 3495664..e3d2c65 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -6,6 +6,7 @@
- 
- #include <algorithm>
- #include <cassert>
-+#include <cstdlib>
- #include <cstring>
- #include <iostream>
- #include <limits>
-@@ -16,6 +17,16 @@
- namespace
- {
-     constexpr int kBootMainPriority = 1;
+@@ -29,6 +29,16 @@ namespace
+         }();
+         return enabled;
+     }
 +
 +    bool fastDeadlinePollEnabled() noexcept
 +    {
@@ -25,7 +19,7 @@
      bool isInterruptInvocation(GuestInvocationKind kind)
      {
          return kind == GuestInvocationKind::Interrupt || kind == GuestInvocationKind::Alarm;
-@@ -132,6 +143,7 @@
+@@ -162,6 +172,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
          m_events.clear();
          m_deadlines.clear();
          m_pendingInvocations.clear();
@@ -33,7 +27,7 @@
      }
      m_eventSequence = 0;
      m_invocationSequence = 0;
-@@ -1819,6 +1831,14 @@
+@@ -1896,6 +1907,14 @@ void EeScheduler::processDueDeadlines()
  {
      for (;;)
      {
