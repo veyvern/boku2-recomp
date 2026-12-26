@@ -1,0 +1,214 @@
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -27,6 +27,17 @@
+         return kFastIpuChcr;
+     }
+ 
++    const bool kFastTimerStep = []() noexcept
++    {
++        const char *v = std::getenv("PS2X_FAST_TIMER_STEP");
++        return v && v[0] == '1' && v[1] == '\0';
++    }();
++
++    inline bool ps2xFastTimerStepEnabled() noexcept
++    {
++        return kFastTimerStep;
++    }
++
+     // ABI-safe per-thread cache of stable std::unordered_map element pointers for
+     // hot I/O registers polled on every advanceEeTimers() / serviceIpuDma() call.
+     // Pointer stability holds across insertions/rehashes; m_ioRegisters never calls
+@@ -37,7 +48,9 @@
+         uint32_t *fromIpuChcr = nullptr; // 0x1000B000u
+         uint32_t *fromIpuMadr = nullptr; // 0x1000B010u
+         uint32_t *fromIpuQwc = nullptr;  // 0x1000B020u
++        uint32_t *toIpuChcr = nullptr;   // 0x1000B400u
+         uint32_t *gifStat = nullptr;     // 0x10003020u
++        uint64_t ipuPendingCycles = Ps2Ipu::kEeCyclesPerMacroblock;
+     };
+ 
+     std::atomic<uint64_t> g_ioRegCacheEpoch{1};
+@@ -60,6 +73,14 @@
+     inline void invalidateIoRegCache() noexcept
+     {
+         g_ioRegCacheEpoch.fetch_add(1, std::memory_order_release);
++    }
++
++    inline void markIpuActivity(const PS2Memory *owner) noexcept
++    {
++        if (ps2xFastTimerStepEnabled())
++        {
++            getIoRegCache(owner).ipuPendingCycles = Ps2Ipu::kEeCyclesPerMacroblock;
++        }
+     }
+ 
+     inline uint32_t &cachedIoReg(std::unordered_map<uint32_t, uint32_t> &ioRegisters,
+@@ -485,27 +506,69 @@
+     {
+         return 0u;
+     }
+-    try
+-    {
+-        m_ipu.advance(eeCycles);
+-        serviceIpuDma();
+-    }
+-    catch (...)
+-    {
+-    }
+-
+-    if (m_gifFqcPending)
+-    {
+-        if (ps2xFastIpuChcrEnabled())
+-        {
+-            IoRegCache &cache = getIoRegCache(this);
++    if (ps2xFastTimerStepEnabled())
++    {
++        IoRegCache &cache = getIoRegCache(this);
++        const bool ipuNeedAdvance = cache.ipuPendingCycles != 0u || m_ipu.busy();
++        const uint32_t fromChcr = cachedIoReg(m_ioRegisters, cache.fromIpuChcr, 0x1000B000u);
++        const uint32_t toChcr = cachedIoReg(m_ioRegisters, cache.toIpuChcr, 0x1000B400u);
++        const bool ipuDmaActive = ((fromChcr | toChcr) & 0x100u) != 0u;
++        if (ipuNeedAdvance || ipuDmaActive)
++        {
++            try
++            {
++                if (ipuNeedAdvance)
++                {
++                    m_ipu.advance(eeCycles);
++                    cache.ipuPendingCycles = (eeCycles >= cache.ipuPendingCycles)
++                                                 ? 0u
++                                                 : (cache.ipuPendingCycles - eeCycles);
++                }
++                if (ipuDmaActive)
++                {
++                    serviceIpuDma();
++                }
++            }
++            catch (...)
++            {
++            }
++        }
++
++        if (m_gifFqcPending)
++        {
+             cachedIoReg(m_ioRegisters, cache.gifStat, kGifStat) &= ~kGifFqcMask;
+-        }
+-        else
+-        {
+-            m_ioRegisters[kGifStat] &= ~kGifFqcMask;
+-        }
+-        m_gifFqcPending = false;
++            m_gifFqcPending = false;
++        }
++
++        if (((m_eeTimers[0].mode | m_eeTimers[1].mode | m_eeTimers[2].mode | m_eeTimers[3].mode) & kEeTimerModeCue) == 0u)
++        {
++            return 0u;
++        }
++    }
++    else
++    {
++        try
++        {
++            m_ipu.advance(eeCycles);
++            serviceIpuDma();
++        }
++        catch (...)
++        {
++        }
++
++        if (m_gifFqcPending)
++        {
++            if (ps2xFastIpuChcrEnabled())
++            {
++                IoRegCache &cache = getIoRegCache(this);
++                cachedIoReg(m_ioRegisters, cache.gifStat, kGifStat) &= ~kGifFqcMask;
++            }
++            else
++            {
++                m_ioRegisters[kGifStat] &= ~kGifFqcMask;
++            }
++            m_gifFqcPending = false;
++        }
+     }
+ 
+     uint32_t interruptMask = 0u;
+@@ -518,14 +581,37 @@
+         }
+ 
+         const uint64_t clockHz = kEeTimerClockHz[timer.mode & kEeTimerModeClksMask];
+-        const uint64_t wholeSeconds = eeCycles / kEeClockHz;
+-        const uint64_t remainingCycles = eeCycles % kEeClockHz;
+-        const uint64_t scaled = remainingCycles * clockHz + timer.clockRemainder;
+-        const uint64_t ticks = wholeSeconds * clockHz + scaled / kEeClockHz;
+-        timer.clockRemainder = scaled % kEeClockHz;
+-        if (ticks == 0u)
+-        {
+-            continue;
++        uint64_t ticks = 0u;
++        if (ps2xFastTimerStepEnabled() && eeCycles < kEeClockHz)
++        {
++            const uint64_t scaled = eeCycles * clockHz + timer.clockRemainder;
++            if (scaled < kEeClockHz)
++            {
++                timer.clockRemainder = scaled;
++                continue;
++            }
++            if (scaled < 2u * kEeClockHz)
++            {
++                ticks = 1u;
++                timer.clockRemainder = scaled - kEeClockHz;
++            }
++            else
++            {
++                ticks = scaled / kEeClockHz;
++                timer.clockRemainder = scaled % kEeClockHz;
++            }
++        }
++        else
++        {
++            const uint64_t wholeSeconds = eeCycles / kEeClockHz;
++            const uint64_t remainingCycles = eeCycles % kEeClockHz;
++            const uint64_t scaled = remainingCycles * clockHz + timer.clockRemainder;
++            ticks = wholeSeconds * clockHz + scaled / kEeClockHz;
++            timer.clockRemainder = scaled % kEeClockHz;
++            if (ticks == 0u)
++            {
++                continue;
++            }
+         }
+ 
+         const uint32_t oldCount = timer.count & 0xFFFFu;
+@@ -1196,6 +1282,7 @@
+         alignas(16) uint8_t fifoData[16];
+         _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
+         m_ipu.writeInputFifo(fifoData);
++        markIpuActivity(this);
+         return;
+     }
+ 
+@@ -1296,6 +1383,7 @@
+     if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
+     {
+         m_ipu.writeRegister(address, value);
++        markIpuActivity(this);
+         return true;
+     }
+ 
+@@ -1930,6 +2018,7 @@
+     // The channel stays live: the IPU pulls quadwords as its FIFO drains (see pullToIpu).
+     m_toIpuLastTag = false;
+     m_ipu.inputAvailable();
++    markIpuActivity(this);
+     return true;
+ }
+ 
+@@ -2048,7 +2137,7 @@
+ void PS2Memory::serviceIpuDma()
+ {
+     static constexpr uint32_t kFromIpu = 0x1000B000u;
+-    const bool fastCache = ps2xFastIpuChcrEnabled();
++    const bool fastCache = ps2xFastIpuChcrEnabled() || ps2xFastTimerStepEnabled();
+     IoRegCache *cache = fastCache ? &getIoRegCache(this) : nullptr;
+     uint32_t &chcr = fastCache ? cachedIoReg(m_ioRegisters, cache->fromIpuChcr, kFromIpu)
+                                : m_ioRegisters[kFromIpu];
