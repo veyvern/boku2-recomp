@@ -1,0 +1,87 @@
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <cstdlib>
+ #include <cstring>
+ #include <iostream>
+ #include <limits>
+@@ -16,6 +17,16 @@
+ namespace
+ {
+     constexpr int kBootMainPriority = 1;
++
++    bool fastEventPollEnabled() noexcept
++    {
++        static const bool enabled = []() noexcept
++        {
++            const char *v = std::getenv("PS2X_FAST_EVENT_POLL");
++            return v && v[0] == '1' && v[1] == '\0';
++        }();
++        return enabled;
++    }
+     bool isInterruptInvocation(GuestInvocationKind kind)
+     {
+         return kind == GuestInvocationKind::Interrupt || kind == GuestInvocationKind::Alarm;
+@@ -1779,7 +1790,27 @@
+ void EeScheduler::processPendingEvents()
+ {
+     assertExecutor();
+-    processDueDeadlines();
++    if (fastEventPollEnabled())
++    {
++        const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
++        const bool cycleEventDue = nextEventCycle != 0u && m_eeCycle >= nextEventCycle;
++        if (!cycleEventDue &&
++            m_pendingEeTimerInterrupts == 0u &&
++            !m_rescheduleRequested &&
++            !m_checkpointPending.load(std::memory_order_acquire) &&
++            !m_stopRequested.load(std::memory_order_acquire))
++        {
++            return;
++        }
++        if (cycleEventDue)
++        {
++            processDueDeadlines();
++        }
++    }
++    else
++    {
++        processDueDeadlines();
++    }
+     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
+     m_pendingEeTimerInterrupts = 0u;
+     for (uint32_t timer = 0u; timer < 4u; ++timer)
+@@ -1790,6 +1821,7 @@
+         }
+     }
+     std::optional<std::deque<EeEvent>> pending;
++    bool clearedUnderFirstLock = false;
+     {
+         std::lock_guard lock(m_eventMutex);
+         if (!m_events.empty())
+@@ -1797,6 +1829,14 @@
+             pending.emplace();
+             pending->swap(m_events);
+         }
++        else if (fastEventPollEnabled())
++        {
++            const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
++            const bool cycleEventDue = nextEventCycle != 0u && m_eeCycle >= nextEventCycle;
++            const bool pendingWork = cycleEventDue || m_stopRequested.load(std::memory_order_acquire);
++            m_checkpointPending.store(pendingWork, std::memory_order_release);
++            clearedUnderFirstLock = true;
++        }
+     }
+     if (pending)
+     {
+@@ -1806,6 +1846,7 @@
+         }
+     }
+ 
++    if (!clearedUnderFirstLock)
+     {
+         std::lock_guard lock(m_eventMutex);
+         const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
