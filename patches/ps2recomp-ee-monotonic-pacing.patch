@@ -1,0 +1,226 @@
+--- /dev/null
++++ b/ps2xRuntime/src/lib/Kernel/monotonic_pacing.h
+@@ -0,0 +1,93 @@
++#pragma once
++
++#include <chrono>
++#include <cstdint>
++
++namespace ps2x
++{
++
++class MonotonicPacingClock
++{
++public:
++    using Clock = std::chrono::steady_clock;
++    using TimePoint = Clock::time_point;
++
++    static constexpr uint64_t kDefaultEeClockHz = 294912000ull;
++    static constexpr auto kDefaultMaxLag = std::chrono::milliseconds(100);
++
++    explicit MonotonicPacingClock(uint64_t eeClockHz = kDefaultEeClockHz,
++                                  std::chrono::nanoseconds maxLag = kDefaultMaxLag) noexcept
++        : m_eeClockHz(eeClockHz), m_maxLag(maxLag)
++    {
++    }
++
++    void reset(uint64_t eeCycle, TimePoint now) noexcept
++    {
++        m_epochCycle = eeCycle;
++        m_epochHost = now;
++        m_initialized = true;
++    }
++
++    void clampLag(uint64_t currentCycle, TimePoint now) noexcept
++    {
++        if (!m_initialized)
++        {
++            reset(currentCycle, now);
++            return;
++        }
++        const TimePoint guestNow =
++            m_epochHost + (currentCycle >= m_epochCycle
++                               ? cyclesToDuration(currentCycle - m_epochCycle)
++                               : std::chrono::nanoseconds(0));
++        if (now > guestNow && (now - guestNow) > m_maxLag)
++        {
++            m_epochCycle = currentCycle;
++            m_epochHost = now - m_maxLag;
++        }
++    }
++
++    [[nodiscard]] TimePoint deadlineForCycle(uint64_t targetCycle,
++                                             uint64_t currentCycle,
++                                             TimePoint now) noexcept
++    {
++        clampLag(currentCycle, now);
++        if (targetCycle <= m_epochCycle)
++        {
++            return m_epochHost;
++        }
++        return m_epochHost + cyclesToDuration(targetCycle - m_epochCycle);
++    }
++
++    [[nodiscard]] std::chrono::nanoseconds cyclesToDuration(uint64_t cycles) const noexcept
++    {
++        constexpr uint64_t kNanosecondsPerSecond = 1000000000ull;
++        const uint64_t wholeSeconds = cycles / m_eeClockHz;
++        const uint64_t remainingCycles = cycles % m_eeClockHz;
++        const uint64_t remainingNanoseconds =
++            (remainingCycles * kNanosecondsPerSecond + m_eeClockHz - 1u) / m_eeClockHz;
++        return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
++    }
++
++    // Matches baseline waitForEvent() timer-vs-deadline selection so monotonic pacing
++    // only changes host wait duration and never alters which guest cycle wakes idle wait.
++    [[nodiscard]] static bool shouldSelectTimerDeadline(TimePoint now,
++                                                        std::chrono::nanoseconds timerDuration,
++                                                        TimePoint currentHostDeadline) noexcept
++    {
++        return (now + timerDuration) < currentHostDeadline;
++    }
++
++    [[nodiscard]] bool initialized() const noexcept { return m_initialized; }
++    [[nodiscard]] uint64_t epochCycle() const noexcept { return m_epochCycle; }
++    [[nodiscard]] TimePoint epochHost() const noexcept { return m_epochHost; }
++    [[nodiscard]] std::chrono::nanoseconds maxLag() const noexcept { return m_maxLag; }
++
++private:
++    uint64_t m_eeClockHz = kDefaultEeClockHz;
++    std::chrono::nanoseconds m_maxLag = kDefaultMaxLag;
++    uint64_t m_epochCycle = 0;
++    TimePoint m_epochHost{};
++    bool m_initialized = false;
++};
++
++} // namespace ps2x
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -5,6 +5,7 @@
+ #include <cstdlib>
+ uint64_t woodedSourceCaptureFrames();
+ #include "runtime/ee_scheduler.h"
++#include "monotonic_pacing.h"
+ 
+ #include "ps2_log.h"
+ #include "ps2_runtime_macros.h"
+@@ -69,6 +70,23 @@
+     constexpr uint64_t kVBlankPeriodCycles = microsecondsToEeCycles(16667u);
+     constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
+     constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
++
++    bool monotonicPacingEnabled()
++    {
++        static const bool enabled = [] {
++            const char *setting = std::getenv("PS2X_MONOTONIC_PACING");
++            const bool on = setting && setting[0] == '1' && setting[1] == '\0';
++            std::fprintf(stderr, "[ee-monotonic-pacing] enabled=%u\n", on ? 1u : 0u);
++            return on;
++        }();
++        return enabled;
++    }
++
++    ps2x::MonotonicPacingClock &monotonicPacingClock()
++    {
++        static ps2x::MonotonicPacingClock clock(EeScheduler::kEeClockHz);
++        return clock;
++    }
+ 
+     template <typename Map>
+     int allocatePositiveId(int &nextId, const Map &objects)
+@@ -163,8 +181,20 @@
+     main.status = EeThreadStatus::Ready;
+     m_threads.emplace(main.id, std::move(main));
+     m_readyQueues[kBootMainPriority].push_back(kMainThreadId);
+-    scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
+-                  std::chrono::steady_clock::now() + kVBlankPeriod,
++    const uint64_t firstVBlankCycle = m_eeCycle + kVBlankPeriodCycles;
++    std::chrono::steady_clock::time_point firstVBlankHost{};
++    if (monotonicPacingEnabled())
++    {
++        const auto now = std::chrono::steady_clock::now();
++        monotonicPacingClock().reset(m_eeCycle, now);
++        firstVBlankHost = monotonicPacingClock().deadlineForCycle(firstVBlankCycle, m_eeCycle, now);
++    }
++    else
++    {
++        firstVBlankHost = std::chrono::steady_clock::now() + kVBlankPeriod;
++    }
++    scheduleEvent(firstVBlankCycle,
++                  firstVBlankHost,
+                   EeEvent{EeEventType::VBlankStart, 0, 0});
+     publishSnapshot();
+ }
+@@ -1111,8 +1141,12 @@
+     }
+     m_alarms.emplace(id, EeAlarm{id, ticks, handler, argument, gp, sp});
+     const uint64_t tickCount = ticks == 0u ? 1u : static_cast<uint64_t>(ticks);
+-    scheduleEvent(m_eeCycle + tickCount * kAlarmTickCycles,
+-                  std::chrono::steady_clock::now() + std::chrono::microseconds(tickCount * kAlarmTickMicroseconds),
++    const uint64_t deadlineCycle = m_eeCycle + tickCount * kAlarmTickCycles;
++    const auto hostDeadline = monotonicPacingEnabled()
++        ? monotonicPacingClock().deadlineForCycle(deadlineCycle, m_eeCycle, std::chrono::steady_clock::now())
++        : std::chrono::steady_clock::now() + std::chrono::microseconds(tickCount * kAlarmTickMicroseconds);
++    scheduleEvent(deadlineCycle,
++                  hostDeadline,
+                   EeEvent{EeEventType::Alarm, static_cast<uint32_t>(id), 0});
+     return id;
+ }
+@@ -1931,13 +1965,29 @@
+                 // backlog of past deadlines that fire back-to-back once the load drops, running
+                 // the game faster than real time until the debt is repaid.
+                 const auto now = std::chrono::steady_clock::now();
+-                const auto hostBase = (now - scheduled.hostDeadline > kVBlankPeriod) ? now : scheduled.hostDeadline;
+-                scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
+-                              hostBase + kVBlankDuration,
+-                              EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
+-                scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles,
+-                              hostBase + kVBlankPeriod,
+-                              EeEvent{EeEventType::VBlankStart, 0, 0});
++                if (monotonicPacingEnabled())
++                {
++                    auto &pacing = monotonicPacingClock();
++                    pacing.clampLag(m_eeCycle, now);
++                    const uint64_t endCycle = scheduled.deadlineCycle + kVBlankDurationCycles;
++                    const uint64_t nextStartCycle = scheduled.deadlineCycle + kVBlankPeriodCycles;
++                    scheduleEvent(endCycle,
++                                  pacing.deadlineForCycle(endCycle, m_eeCycle, now),
++                                  EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
++                    scheduleEvent(nextStartCycle,
++                                  pacing.deadlineForCycle(nextStartCycle, m_eeCycle, now),
++                                  EeEvent{EeEventType::VBlankStart, 0, 0});
++                }
++                else
++                {
++                    const auto hostBase = (now - scheduled.hostDeadline > kVBlankPeriod) ? now : scheduled.hostDeadline;
++                    scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
++                                  hostBase + kVBlankDuration,
++                                  EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
++                    scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles,
++                                  hostBase + kVBlankPeriod,
++                                  EeEvent{EeEventType::VBlankStart, 0, 0});
++                }
+             }
+             processEvent(scheduled.event);
+         }
+@@ -2146,11 +2196,15 @@
+     }
+     if (hasTimerDeadline)
+     {
+-        const auto timerHostDeadline = std::chrono::steady_clock::now() + eeCyclesToHostDuration(timerCycles);
+-        if (timerHostDeadline < hostDeadline)
+-        {
+-            deadlineCycle = m_eeCycle + timerCycles;
+-            hostDeadline = timerHostDeadline;
++        const uint64_t timerDeadlineCycle = m_eeCycle + timerCycles;
++        const auto now = std::chrono::steady_clock::now();
++        const auto timerDuration = eeCyclesToHostDuration(timerCycles);
++        if (ps2x::MonotonicPacingClock::shouldSelectTimerDeadline(now, timerDuration, hostDeadline))
++        {
++            deadlineCycle = timerDeadlineCycle;
++            hostDeadline = monotonicPacingEnabled()
++                ? monotonicPacingClock().deadlineForCycle(timerDeadlineCycle, m_eeCycle, now)
++                : (now + timerDuration);
+         }
+     }
+ 

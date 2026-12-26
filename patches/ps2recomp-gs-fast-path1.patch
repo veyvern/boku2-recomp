@@ -1,0 +1,834 @@
+--- a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
++++ b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
+@@ -1,6 +1,22 @@
+ #include "runtime/gs/ps2_gif_arbiter.h"
+ #include <algorithm>
++#include <cstdlib>
+ #include <cstring>
++
++namespace
++{
++    bool fastPath1Enabled()
++    {
++        static const bool enabled = []()
++        {
++            const char *v = std::getenv("PS2X_FAST_PATH1");
++            return v && v[0] == '1' && v[1] == '\0';
++        }();
++        return enabled;
++    }
++
++    thread_local std::vector<uint8_t> t_reusablePacketBuf;
++}
+ 
+ GifArbiter::GifArbiter(ProcessPacketFn processFn)
+     : m_processFn(std::move(processFn))
+@@ -28,6 +44,10 @@
+     pkt.pathId = pathId;
+     pkt.path2DirectHl = (pathId == GifPathId::Path2) && path2DirectHl;
+     pkt.path3Image = (pathId == GifPathId::Path3) && isImagePacket(data, sizeBytes);
++    if (fastPath1Enabled() && m_queue.empty() && !t_reusablePacketBuf.empty())
++    {
++        pkt.data.swap(t_reusablePacketBuf);
++    }
+     pkt.data.resize(sizeBytes);
+     std::memcpy(pkt.data.data(), data, sizeBytes);
+     m_queue.push_back(std::move(pkt));
+@@ -37,6 +57,21 @@
+ {
+     if (!m_processFn)
+         return;
++
++    if (fastPath1Enabled() && m_queue.size() == 1u)
++    {
++        auto &pkt = m_queue[0];
++        if (!pkt.data.empty())
++        {
++            m_processFn(pkt.data.data(), static_cast<uint32_t>(pkt.data.size()));
++            if (pkt.data.capacity() <= (256u * 1024u))
++            {
++                t_reusablePacketBuf.swap(pkt.data);
++            }
++        }
++        m_queue.clear();
++        return;
++    }
+ 
+     std::stable_sort(m_queue.begin(), m_queue.end(),
+                      [](const GifArbiterPacket &a, const GifArbiterPacket &b)
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -6,12 +6,41 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <iostream>
+ #include <sstream>
+ 
++void ps2xFastPath1BeginPacket(GSRasterBackend *backend);
++void ps2xFastPath1EndPacket(GSRasterBackend *backend);
++
+ namespace
+ {
++    bool fastPath1Enabled()
++    {
++        static const bool enabled = []()
++        {
++            const char *v = std::getenv("PS2X_FAST_PATH1");
++            return v && v[0] == '1' && v[1] == '\0';
++        }();
++        return enabled;
++    }
++
++    struct FastPath1PacketScope
++    {
++        GSRasterBackend *backend = nullptr;
++        explicit FastPath1PacketScope(GSRasterBackend *b) : backend(b)
++        {
++            if (backend)
++                ps2xFastPath1BeginPacket(backend);
++        }
++        ~FastPath1PacketScope()
++        {
++            if (backend)
++                ps2xFastPath1EndPacket(backend);
++        }
++    };
++
+     static constexpr uint32_t kHostFrameWidth = 640u;
+ 
+     GSPrimReg decodePrimRegister(uint64_t value)
+@@ -644,27 +673,33 @@
+     if (!data || sizeBytes < 16 || !m_backend)
+         return;
+ 
++    const bool fastPath1 = fastPath1Enabled();
++    FastPath1PacketScope fastScope(fastPath1 ? m_backend.get() : nullptr);
++
+     if (tryProcessNativeImageUploadPacket(data, sizeBytes))
+         return;
+ 
+     PS2_IF_AGRESSIVE_LOGS({
+-        const uint32_t packetIndex = s_debugGifPacketCount.fetch_add(1, std::memory_order_relaxed);
+-        if (packetIndex < 48u)
+-        {
+-            const uint64_t tagLo = loadLE64(data);
+-            const uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFFu);
+-            const uint8_t flg = static_cast<uint8_t>((tagLo >> 58) & 0x3u);
+-            uint32_t nreg = static_cast<uint32_t>((tagLo >> 60) & 0xFu);
+-            if (nreg == 0u)
+-                nreg = 16u;
+-            RUNTIME_LOG("[gs:gif] idx=" << packetIndex
+-                                        << " size=" << sizeBytes
+-                                        << " nloop=" << nloop
+-                                        << " flg=" << static_cast<uint32_t>(flg)
+-                                        << " nreg=" << nreg
+-                                        << " ctx0fbp=" << m_ctx[0].frame.fbp
+-                                        << " ctx1fbp=" << m_ctx[1].frame.fbp
+-                                        << std::endl);
++        if (!fastPath1 || s_debugGifPacketCount.load(std::memory_order_relaxed) < 48u)
++        {
++            const uint32_t packetIndex = s_debugGifPacketCount.fetch_add(1, std::memory_order_relaxed);
++            if (packetIndex < 48u)
++            {
++                const uint64_t tagLo = loadLE64(data);
++                const uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFFu);
++                const uint8_t flg = static_cast<uint8_t>((tagLo >> 58) & 0x3u);
++                uint32_t nreg = static_cast<uint32_t>((tagLo >> 60) & 0xFu);
++                if (nreg == 0u)
++                    nreg = 16u;
++                RUNTIME_LOG("[gs:gif] idx=" << packetIndex
++                                            << " size=" << sizeBytes
++                                            << " nloop=" << nloop
++                                            << " flg=" << static_cast<uint32_t>(flg)
++                                            << " nreg=" << nreg
++                                            << " ctx0fbp=" << m_ctx[0].frame.fbp
++                                            << " ctx1fbp=" << m_ctx[1].frame.fbp
++                                            << std::endl);
++            }
+         }
+     });
+ 
+@@ -913,18 +948,21 @@
+         uint8_t f = static_cast<uint8_t>((hi >> 36) & 0xFF);
+         bool adk = ((hi >> 47) & 1) != 0;
+         PS2_IF_AGRESSIVE_LOGS({
+-            const uint32_t debugIndex = s_debugGsPackedVertexCount.fetch_add(1, std::memory_order_relaxed);
+-            if (debugIndex < 64u)
++            if (!fastPath1Enabled() || s_debugGsPackedVertexCount.load(std::memory_order_relaxed) < 64u)
+             {
+-                RUNTIME_LOG("[gs:packed-xyzf] idx=" << debugIndex
+-                                                    << " x=" << x
+-                                                    << " y=" << y
+-                                                    << " z=0x" << std::hex << z
+-                                                    << std::dec
+-                                                    << " fog=" << static_cast<uint32_t>(f)
+-                                                    << " kick=" << static_cast<uint32_t>(!adk ? 1u : 0u)
+-                                                    << " prim=" << static_cast<uint32_t>(m_prim.type)
+-                                                    << std::endl);
++                const uint32_t debugIndex = s_debugGsPackedVertexCount.fetch_add(1, std::memory_order_relaxed);
++                if (debugIndex < 64u)
++                {
++                    RUNTIME_LOG("[gs:packed-xyzf] idx=" << debugIndex
++                                                        << " x=" << x
++                                                        << " y=" << y
++                                                        << " z=0x" << std::hex << z
++                                                        << std::dec
++                                                        << " fog=" << static_cast<uint32_t>(f)
++                                                        << " kick=" << static_cast<uint32_t>(!adk ? 1u : 0u)
++                                                        << " prim=" << static_cast<uint32_t>(m_prim.type)
++                                                        << std::endl);
++                }
+             }
+         });
+         GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
+@@ -951,17 +989,20 @@
+         uint32_t z = static_cast<uint32_t>(hi & 0xFFFFFFFF);
+         bool adk = ((hi >> 47) & 1) != 0;
+         PS2_IF_AGRESSIVE_LOGS({
+-            const uint32_t debugIndex = s_debugGsPackedVertexCount.fetch_add(1, std::memory_order_relaxed);
+-            if (debugIndex < 64u)
++            if (!fastPath1Enabled() || s_debugGsPackedVertexCount.load(std::memory_order_relaxed) < 64u)
+             {
+-                RUNTIME_LOG("[gs:packed-xyz] idx=" << debugIndex
+-                                                   << " x=" << x
+-                                                   << " y=" << y
+-                                                   << " z=0x" << std::hex << z
+-                                                   << std::dec
+-                                                   << " kick=" << static_cast<uint32_t>(!adk ? 1u : 0u)
+-                                                   << " prim=" << static_cast<uint32_t>(m_prim.type)
+-                                                   << std::endl);
++                const uint32_t debugIndex = s_debugGsPackedVertexCount.fetch_add(1, std::memory_order_relaxed);
++                if (debugIndex < 64u)
++                {
++                    RUNTIME_LOG("[gs:packed-xyz] idx=" << debugIndex
++                                                       << " x=" << x
++                                                       << " y=" << y
++                                                       << " z=0x" << std::hex << z
++                                                       << std::dec
++                                                       << " kick=" << static_cast<uint32_t>(!adk ? 1u : 0u)
++                                                       << " prim=" << static_cast<uint32_t>(m_prim.type)
++                                                       << std::endl);
++                }
+             }
+         });
+         GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
+@@ -1099,7 +1140,7 @@
+         regAddr == GS_REG_TRXDIR;
+ 
+     PS2_IF_AGRESSIVE_LOGS({
+-        if (interestingReg)
++        if (interestingReg && (!fastPath1Enabled() || s_debugGsRegisterCount.load(std::memory_order_relaxed) < 128u))
+         {
+             const uint32_t debugIndex = s_debugGsRegisterCount.fetch_add(1, std::memory_order_relaxed);
+             if (debugIndex < 128u)
+@@ -1125,6 +1166,7 @@
+         regAddr == GS_REG_SCISSOR_2;
+     PS2_IF_AGRESSIVE_LOGS({
+         if (isCopyRelevantReg &&
++            (!fastPath1Enabled() || s_debugCopyRegCount.load(std::memory_order_relaxed) < 64u) &&
+             s_debugCopyRegCount.fetch_add(1u, std::memory_order_relaxed) < 64u)
+         {
+             RUNTIME_LOG("[gs:copy-reg] reg=0x"
+@@ -1529,14 +1571,17 @@
+     ++m_vtxIndex;
+ 
+     PS2_IF_AGRESSIVE_LOGS({
+-        const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);
+-        if (debugIndex < 96u)
+-        {
+-            RUNTIME_LOG("[gs:kick] idx=" << debugIndex
+-                                         << " drawing=" << static_cast<uint32_t>(drawing ? 1u : 0u)
+-                                         << " prim=" << static_cast<uint32_t>(m_prim.type)
+-                                         << " vtxCount=" << m_vtxCount
+-                                         << std::endl);
++        if (!fastPath1Enabled() || s_debugGsVertexKickCount.load(std::memory_order_relaxed) < 96u)
++        {
++            const uint32_t debugIndex = s_debugGsVertexKickCount.fetch_add(1, std::memory_order_relaxed);
++            if (debugIndex < 96u)
++            {
++                RUNTIME_LOG("[gs:kick] idx=" << debugIndex
++                                             << " drawing=" << static_cast<uint32_t>(drawing ? 1u : 0u)
++                                             << " prim=" << static_cast<uint32_t>(m_prim.type)
++                                             << " vtxCount=" << m_vtxCount
++                                             << std::endl);
++            }
+         }
+     });
+ 
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -26,8 +26,247 @@
+ #include <fstream>
+ #include <iostream>
+ #include <stdexcept>
++#include <unordered_map>
+ 
+ using namespace GSInternal;
++
++namespace
++{
++    bool fastPath1Enabled()
++    {
++        static const bool enabled = []()
++        {
++            const char *v = std::getenv("PS2X_FAST_PATH1");
++            return v && v[0] == '1' && v[1] == '\0';
++        }();
++        return enabled;
++    }
++
++    enum class FastCmdKind : uint8_t
++    {
++        Submit,
++        LoadClut,
++        BeginTransfer,
++        UploadImage,
++        TextureFlush,
++        ClearFramebuffer,
++        WriteVram,
++        CaptureFrame,
++        Finish,
++    };
++
++    struct FastCommand
++    {
++        FastCmdKind kind = FastCmdKind::Submit;
++        union Payload
++        {
++            GSPrimitiveBatch batch;
++            struct
++            {
++                GSTex0Reg tex0;
++                GSTexClutReg texclut;
++            } clut;
++            GSTransferCommand transfer;
++            struct
++            {
++                GSContext context;
++                uint32_t rgba;
++            } clear;
++            uint32_t args[6];
++            GSPresentationRequest display;
++            std::atomic<uint64_t> *finishCsr;
++            Payload() {}
++        } u;
++        std::vector<uint8_t> data;
++    };
++
++    struct FastQueueState
++    {
++        static constexpr size_t kMaxQueued = 65536u;
++        static constexpr size_t kMaxStaged = 4096u;
++
++        std::mutex queueMutex;
++        std::condition_variable queueReady;
++        std::condition_variable queueProgress;
++        std::vector<FastCommand> queue;
++        std::vector<FastCommand> work;
++        std::vector<FastCommand> staged;
++        std::thread::id packetOwnerThread{};
++        uint32_t packetDepth = 0u;
++        uint64_t submitted = 0u;
++        uint64_t lastQueuedVSync = 0u;
++        const GSRegisters *displayRegs = nullptr;
++        bool stop = false;
++        bool producerBlocked = false;
++        std::atomic<uint64_t> completed{0u};
++        std::atomic<uint32_t> waiters{0u};
++        std::atomic<uint64_t> backpressureWaits{0u};
++
++        FastQueueState()
++        {
++            queue.reserve(4096u);
++            work.reserve(4096u);
++            staged.reserve(256u);
++        }
++
++        void appendCaptureIfNeededLocked()
++        {
++            if (!displayRegs)
++                return;
++            const uint64_t tick = displayRegs->vsyncTick.load(std::memory_order_acquire);
++            if (tick != lastQueuedVSync)
++            {
++                lastQueuedVSync = tick;
++                FastCommand capture{};
++                capture.kind = FastCmdKind::CaptureFrame;
++                capture.u.display = {};
++                capture.u.display.pmode = displayRegs->pmode;
++                capture.u.display.smode2 = displayRegs->smode2;
++                capture.u.display.dispfb1 = displayRegs->dispfb1;
++                capture.u.display.display1 = displayRegs->display1;
++                capture.u.display.dispfb2 = displayRegs->dispfb2;
++                capture.u.display.display2 = displayRegs->display2;
++                capture.u.display.bgcolor = displayRegs->bgcolor;
++                capture.u.display.vsyncTick = tick;
++                queue.push_back(std::move(capture));
++                ++submitted;
++            }
++        }
++
++        void flushStaged()
++        {
++            if (staged.empty())
++                return;
++            bool shouldNotify = false;
++            {
++                std::unique_lock<std::mutex> lock(queueMutex);
++                if (queue.size() >= kMaxQueued)
++                {
++                    backpressureWaits.fetch_add(1u, std::memory_order_relaxed);
++                    producerBlocked = true;
++                    queueProgress.wait(lock, [this]() { return queue.size() < kMaxQueued; });
++                    producerBlocked = false;
++                }
++                const size_t prevSize = queue.size();
++                appendCaptureIfNeededLocked();
++                const size_t count = staged.size();
++                if (queue.capacity() < queue.size() + count)
++                    queue.reserve(std::max(queue.capacity() * 2u, queue.size() + count));
++                for (size_t i = 0; i < count; ++i)
++                    queue.push_back(std::move(staged[i]));
++                submitted += count;
++                shouldNotify = (prevSize == 0u);
++            }
++            staged.clear();
++            if (shouldNotify)
++                queueReady.notify_one();
++        }
++
++        void enqueueOne(FastCommand &&cmd)
++        {
++            if (packetDepth > 0u && std::this_thread::get_id() == packetOwnerThread)
++            {
++                staged.push_back(std::move(cmd));
++                if (staged.size() >= kMaxStaged)
++                    flushStaged();
++                return;
++            }
++            bool shouldNotify = false;
++            {
++                std::unique_lock<std::mutex> lock(queueMutex);
++                if (queue.size() >= kMaxQueued)
++                {
++                    backpressureWaits.fetch_add(1u, std::memory_order_relaxed);
++                    producerBlocked = true;
++                    queueProgress.wait(lock, [this]() { return queue.size() < kMaxQueued; });
++                    producerBlocked = false;
++                }
++                const size_t prevSize = queue.size();
++                appendCaptureIfNeededLocked();
++                queue.push_back(std::move(cmd));
++                ++submitted;
++                shouldNotify = (prevSize == 0u);
++            }
++            if (shouldNotify)
++                queueReady.notify_one();
++        }
++    };
++
++    std::mutex g_fastQueueRegistryMutex;
++    std::unordered_map<const GSRasterBackend *, std::unique_ptr<FastQueueState>> g_fastQueueRegistry;
++    std::atomic<uint64_t> g_fastQueueRegistryEpoch{1u};
++
++    FastQueueState *lookupFastQueue(const GSRasterBackend *backend)
++    {
++        if (!fastPath1Enabled() || !backend)
++            return nullptr;
++        thread_local const GSRasterBackend *t_cachedKey = nullptr;
++        thread_local FastQueueState *t_cachedVal = nullptr;
++        thread_local uint64_t t_cachedEpoch = 0u;
++
++        const uint64_t epoch = g_fastQueueRegistryEpoch.load(std::memory_order_acquire);
++        if (t_cachedEpoch == epoch && t_cachedKey == backend)
++            return t_cachedVal;
++
++        FastQueueState *result = nullptr;
++        {
++            std::lock_guard<std::mutex> lock(g_fastQueueRegistryMutex);
++            auto it = g_fastQueueRegistry.find(backend);
++            if (it != g_fastQueueRegistry.end())
++                result = it->second.get();
++        }
++        t_cachedKey = backend;
++        t_cachedVal = result;
++        t_cachedEpoch = epoch;
++        return result;
++    }
++
++    FastQueueState *registerFastQueue(const GSRasterBackend *backend)
++    {
++        if (!fastPath1Enabled() || !backend)
++            return nullptr;
++        auto state = std::make_unique<FastQueueState>();
++        FastQueueState *raw = state.get();
++        {
++            std::lock_guard<std::mutex> lock(g_fastQueueRegistryMutex);
++            g_fastQueueRegistry[backend] = std::move(state);
++        }
++        g_fastQueueRegistryEpoch.fetch_add(1u, std::memory_order_release);
++        return raw;
++    }
++
++    void unregisterFastQueue(const GSRasterBackend *backend)
++    {
++        if (!backend)
++            return;
++        std::lock_guard<std::mutex> lock(g_fastQueueRegistryMutex);
++        if (g_fastQueueRegistry.erase(backend) != 0u)
++            g_fastQueueRegistryEpoch.fetch_add(1u, std::memory_order_release);
++    }
++}
++
++void ps2xFastPath1BeginPacket(GSRasterBackend *backend)
++{
++    FastQueueState *fast = lookupFastQueue(backend);
++    if (!fast)
++        return;
++    const auto tid = std::this_thread::get_id();
++    if (fast->packetDepth == 0u)
++        fast->packetOwnerThread = tid;
++    if (fast->packetOwnerThread == tid)
++        ++fast->packetDepth;
++}
++
++void ps2xFastPath1EndPacket(GSRasterBackend *backend)
++{
++    FastQueueState *fast = lookupFastQueue(backend);
++    if (!fast || fast->packetDepth == 0u)
++        return;
++    if (fast->packetOwnerThread != std::this_thread::get_id())
++        return;
++    if (--fast->packetDepth == 0u)
++        fast->flushStaged();
++}
+ 
+ namespace
+ {
+@@ -777,6 +1016,7 @@
+             break;
+         }
+     }
++    registerFastQueue(this);
+     Reset();
+ }
+ 
+@@ -1064,6 +1304,7 @@
+ GSCpuBackend::~GSCpuBackend()
+ {
+     SetAsync(false);
++    unregisterFastQueue(this);
+     // Workers must not outlive the batch they draw, nor the batch the backend that owns it.
+     std::lock_guard<std::mutex> lock(m_mutex);
+     WaitInFlightUnlocked();
+@@ -1559,8 +1800,15 @@
+ {
+     if (enabled == m_async)
+         return;
++    FastQueueState *fast = lookupFastQueue(this);
+     if (enabled)
+     {
++        if (fast)
++        {
++            std::lock_guard<std::mutex> lock(fast->queueMutex);
++            fast->stop = false;
++        }
++        else
+         {
+             std::lock_guard<std::mutex> lock(m_queueMutex);
+             m_queueStop = false;
+@@ -1570,17 +1818,34 @@
+         return;
+     }
+     WaitForQueue();
+-    {
+-        std::lock_guard<std::mutex> lock(m_queueMutex);
+-        m_queueStop = true;
+-    }
+-    m_queueReady.notify_all();
++    if (fast)
++    {
++        {
++            std::lock_guard<std::mutex> lock(fast->queueMutex);
++            fast->stop = true;
++        }
++        fast->queueReady.notify_all();
++    }
++    else
++    {
++        {
++            std::lock_guard<std::mutex> lock(m_queueMutex);
++            m_queueStop = true;
++        }
++        m_queueReady.notify_all();
++    }
+     m_gsThread.join();
+     m_async = false;
+ }
+ 
+ void GSCpuBackend::SetDisplayRegisters(const GSRegisters *regs)
+ {
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        std::lock_guard<std::mutex> lock(fast->queueMutex);
++        fast->displayRegs = regs;
++        fast->lastQueuedVSync = regs ? regs->vsyncTick.load(std::memory_order_acquire) : 0u;
++    }
+     std::lock_guard<std::mutex> lock(m_queueMutex);
+     m_displayRegs = regs;
+     m_lastQueuedVSync = regs ? regs->vsyncTick.load(std::memory_order_acquire) : 0u;
+@@ -1622,6 +1887,19 @@
+ {
+     if (!m_async)
+         return;
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        if (fast->packetDepth > 0u && std::this_thread::get_id() == fast->packetOwnerThread && !fast->staged.empty())
++            fast->flushStaged();
++        std::unique_lock<std::mutex> lock(fast->queueMutex);
++        const uint64_t target = fast->submitted;
++        if (fast->completed.load(std::memory_order_acquire) >= target)
++            return;
++        fast->waiters.fetch_add(1u, std::memory_order_acq_rel);
++        fast->queueProgress.wait(lock, [fast, target]() { return fast->completed.load(std::memory_order_acquire) >= target; });
++        fast->waiters.fetch_sub(1u, std::memory_order_acq_rel);
++        return;
++    }
+     std::unique_lock<std::mutex> lock(m_queueMutex);
+     const uint64_t target = m_queueSubmitted;
+     m_queueProgress.wait(lock, [this, target]() { return m_queueCompleted >= target; });
+@@ -1630,6 +1908,105 @@
+ void GSCpuBackend::RunQueue()
+ {
+     ThreadNaming::SetCurrentThreadName("GSThread");
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        for (;;)
++        {
++            bool notifyProducer = false;
++            {
++                std::unique_lock<std::mutex> lock(fast->queueMutex);
++                GSStatTimer idleTimer(kTimeIdle);
++                fast->queueReady.wait(lock, [fast]() { return fast->stop || !fast->queue.empty(); });
++                if (fast->queue.empty())
++                    return;
++                fast->work.swap(fast->queue);
++                notifyProducer = fast->producerBlocked;
++                fast->producerBlocked = false;
++            }
++            if (notifyProducer)
++                fast->queueProgress.notify_all();
++
++            uint64_t done = fast->completed.load(std::memory_order_relaxed);
++            for (FastCommand &command : fast->work)
++            {
++                try
++                {
++                    uint32_t category = kTimeOther;
++                    switch (command.kind)
++                    {
++                    case FastCmdKind::Submit: category = kTimeSubmitOther; break;
++                    case FastCmdKind::LoadClut: category = kTimeClut; break;
++                    case FastCmdKind::BeginTransfer: category = kTimeTransfer; break;
++                    case FastCmdKind::UploadImage: category = kTimeUpload; break;
++                    case FastCmdKind::CaptureFrame: category = kTimeCapture; break;
++                    case FastCmdKind::ClearFramebuffer: category = kTimeClear; break;
++                    default: break;
++                    }
++                    GSStatTimer timer(category);
++                    switch (command.kind)
++                    {
++                    case FastCmdKind::Submit:
++                        SubmitNow(command.u.batch);
++                        break;
++                    case FastCmdKind::LoadClut:
++                        LoadClutNow(command.u.clut.tex0, command.u.clut.texclut);
++                        break;
++                    case FastCmdKind::BeginTransfer:
++                        BeginTransferNow(command.u.transfer);
++                        break;
++                    case FastCmdKind::UploadImage:
++                        UploadImageNow(command.data.data(), static_cast<uint32_t>(command.data.size()));
++                        break;
++                    case FastCmdKind::TextureFlush:
++                        TextureFlushNow();
++                        break;
++                    case FastCmdKind::ClearFramebuffer:
++                        (void)ClearFramebufferNow(command.u.clear.context, command.u.clear.rgba);
++                        break;
++                    case FastCmdKind::WriteVram:
++                        WriteVramNow(command.u.args[0], command.u.args[1], command.u.args[2],
++                                     command.u.args[3], command.u.args[4], command.u.args[5]);
++                        break;
++                    case FastCmdKind::CaptureFrame:
++                        CaptureFrameNow(command.u.display);
++                        break;
++                    case FastCmdKind::Finish:
++                        SyncNow(GSSyncReason::Finish);
++                        if (command.u.finishCsr)
++                            command.u.finishCsr->fetch_or(0x2);
++                        break;
++                    }
++                }
++                catch (const std::exception &error)
++                {
++                    std::cerr << "[GS] command " << static_cast<int>(command.kind)
++                              << " failed on the GS thread: " << error.what() << std::endl;
++                }
++                ++done;
++                if (fast->waiters.load(std::memory_order_acquire) != 0u)
++                {
++                    std::lock_guard<std::mutex> lock(fast->queueMutex);
++                    fast->completed.store(done, std::memory_order_release);
++                    fast->queueProgress.notify_all();
++                }
++            }
++            fast->work.clear();
++            bool idle = false;
++            bool hasWaiters = false;
++            {
++                std::lock_guard<std::mutex> lock(fast->queueMutex);
++                fast->completed.store(done, std::memory_order_release);
++                idle = fast->queue.empty();
++                hasWaiters = fast->waiters.load(std::memory_order_relaxed) != 0u;
++            }
++            if (hasWaiters)
++                fast->queueProgress.notify_all();
++            if (idle)
++                FlushNow();
++            if (gsStatsEnabled())
++                printGsStatsIfDue();
++        }
++    }
+     for (;;)
+     {
+         std::deque<Command> work;
+@@ -1753,6 +2130,14 @@
+     }
+     if (batch.vertexCount == 0u)
+         return;
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        FastCommand cmd;
++        cmd.kind = FastCmdKind::Submit;
++        cmd.u.batch = batch;
++        fast->enqueueOne(std::move(cmd));
++        return;
++    }
+     Command command;
+     command.kind = Command::Kind::Submit;
+     command.batch = batch;
+@@ -1764,6 +2149,15 @@
+     if (!m_async)
+     {
+         LoadClutNow(tex0, texclut);
++        return;
++    }
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        FastCommand cmd;
++        cmd.kind = FastCmdKind::LoadClut;
++        cmd.u.clut.tex0 = tex0;
++        cmd.u.clut.texclut = texclut;
++        fast->enqueueOne(std::move(cmd));
+         return;
+     }
+     Command command;
+@@ -1780,6 +2174,14 @@
+         BeginTransferNow(transfer);
+         return;
+     }
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        FastCommand cmd;
++        cmd.kind = FastCmdKind::BeginTransfer;
++        cmd.u.transfer = transfer;
++        fast->enqueueOne(std::move(cmd));
++        return;
++    }
+     Command command;
+     command.kind = Command::Kind::BeginTransfer;
+     command.transfer = transfer;
+@@ -1795,6 +2197,14 @@
+     }
+     if (!data || sizeBytes == 0u)
+         return;
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        FastCommand cmd;
++        cmd.kind = FastCmdKind::UploadImage;
++        cmd.data.assign(data, data + sizeBytes);
++        fast->enqueueOne(std::move(cmd));
++        return;
++    }
+     Command command;
+     command.kind = Command::Kind::UploadImage;
+     command.data.assign(data, data + sizeBytes);
+@@ -1816,6 +2226,13 @@
+         TextureFlushNow();
+         return;
+     }
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        FastCommand cmd;
++        cmd.kind = FastCmdKind::TextureFlush;
++        fast->enqueueOne(std::move(cmd));
++        return;
++    }
+     Command command;
+     command.kind = Command::Kind::TextureFlush;
+     Enqueue(std::move(command));
+@@ -1826,6 +2243,14 @@
+     if (!m_async)
+     {
+         GSRasterBackend::Finish(csr);
++        return;
++    }
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        FastCommand cmd;
++        cmd.kind = FastCmdKind::Finish;
++        cmd.u.finishCsr = csr;
++        fast->enqueueOne(std::move(cmd));
+         return;
+     }
+ 
+@@ -1854,6 +2279,15 @@
+     const uint8_t psm = context.frame.psm;
+     const bool clears = m_vram && context.frame.fbw != 0u &&
+                         (psm == GS_PSM_CT32 || psm == GS_PSM_CT24 || psm == GS_PSM_CT16 || psm == GS_PSM_CT16S);
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        FastCommand cmd;
++        cmd.kind = FastCmdKind::ClearFramebuffer;
++        cmd.u.clear.context = context;
++        cmd.u.clear.rgba = rgba;
++        fast->enqueueOne(std::move(cmd));
++        return clears;
++    }
+     Command command;
+     command.kind = Command::Kind::ClearFramebuffer;
+     command.context = context;
+@@ -1879,6 +2313,19 @@
+     if (!m_async)
+     {
+         WriteVramNow(psm, base, bw, x, y, value);
++        return;
++    }
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        FastCommand cmd;
++        cmd.kind = FastCmdKind::WriteVram;
++        cmd.u.args[0] = psm;
++        cmd.u.args[1] = base;
++        cmd.u.args[2] = bw;
++        cmd.u.args[3] = x;
++        cmd.u.args[4] = y;
++        cmd.u.args[5] = value;
++        fast->enqueueOne(std::move(cmd));
+         return;
+     }
+     Command command;
