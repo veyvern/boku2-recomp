@@ -1,0 +1,147 @@
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -3,6 +3,7 @@
+ #include "runtime/gs/gs_frontend.h"
+ #include "ps2_log.h"
+ #include <atomic>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <stdexcept>
+@@ -14,6 +15,63 @@
+ {
+     constexpr uint32_t kGifStat = 0x10003020u;
+     constexpr uint32_t kGifFqcMask = 0x1F000000u;
++
++    const bool kFastIpuChcr = []() noexcept
++    {
++        const char *v = std::getenv("PS2X_FAST_IPU_CHCR");
++        return v && v[0] == '1' && v[1] == '\0';
++    }();
++
++    inline bool ps2xFastIpuChcrEnabled() noexcept
++    {
++        return kFastIpuChcr;
++    }
++
++    // ABI-safe per-thread cache of stable std::unordered_map element pointers for
++    // hot I/O registers polled on every advanceEeTimers() / serviceIpuDma() call.
++    // Pointer stability holds across insertions/rehashes; m_ioRegisters never calls
++    // erase(), and g_ioRegCacheEpoch invalidates all threads on m_ioRegisters.clear(),
++    // resetEeTimers(), and ~PS2Memory().
++    struct IoRegCache
++    {
++        uint32_t *fromIpuChcr = nullptr; // 0x1000B000u
++        uint32_t *fromIpuMadr = nullptr; // 0x1000B010u
++        uint32_t *fromIpuQwc = nullptr;  // 0x1000B020u
++        uint32_t *gifStat = nullptr;     // 0x10003020u
++    };
++
++    std::atomic<uint64_t> g_ioRegCacheEpoch{1};
++    thread_local const PS2Memory *t_ioRegCacheOwner = nullptr;
++    thread_local uint64_t t_ioRegCacheEpoch = 0;
++    thread_local IoRegCache t_ioRegCache{};
++
++    inline IoRegCache &getIoRegCache(const PS2Memory *owner) noexcept
++    {
++        const uint64_t epoch = g_ioRegCacheEpoch.load(std::memory_order_acquire);
++        if (t_ioRegCacheOwner != owner || t_ioRegCacheEpoch != epoch)
++        {
++            t_ioRegCache = IoRegCache{};
++            t_ioRegCacheOwner = owner;
++            t_ioRegCacheEpoch = epoch;
++        }
++        return t_ioRegCache;
++    }
++
++    inline void invalidateIoRegCache() noexcept
++    {
++        g_ioRegCacheEpoch.fetch_add(1, std::memory_order_release);
++    }
++
++    inline uint32_t &cachedIoReg(std::unordered_map<uint32_t, uint32_t> &ioRegisters,
++                                 uint32_t *&slot,
++                                 uint32_t addr)
++    {
++        if (!slot)
++        {
++            slot = &ioRegisters[addr];
++        }
++        return *slot;
++    }
+     inline void inRange(uint32_t offset, size_t bytes, size_t regionSize, const char *op, uint32_t address)
+     {
+         if (static_cast<uint64_t>(offset) + static_cast<uint64_t>(bytes) > static_cast<uint64_t>(regionSize))
+@@ -260,6 +318,7 @@
+ 
+ PS2Memory::~PS2Memory()
+ {
++    invalidateIoRegCache();
+     if (m_rdram)
+     {
+         delete[] m_rdram;
+@@ -368,6 +427,7 @@
+ 
+         // Initialize I/O registers
+         m_ioRegisters.clear();
++        invalidateIoRegCache();
+         m_gifFqcPending = false;
+ 
+         // Initialize GS registers
+@@ -416,6 +476,7 @@
+ void PS2Memory::resetEeTimers() noexcept
+ {
+     m_eeTimers = {};
++    invalidateIoRegCache();
+ }
+ 
+ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -435,7 +496,15 @@
+ 
+     if (m_gifFqcPending)
+     {
+-        m_ioRegisters[kGifStat] &= ~kGifFqcMask;
++        if (ps2xFastIpuChcrEnabled())
++        {
++            IoRegCache &cache = getIoRegCache(this);
++            cachedIoReg(m_ioRegisters, cache.gifStat, kGifStat) &= ~kGifFqcMask;
++        }
++        else
++        {
++            m_ioRegisters[kGifStat] &= ~kGifFqcMask;
++        }
+         m_gifFqcPending = false;
+     }
+ 
+@@ -1979,11 +2048,16 @@
+ void PS2Memory::serviceIpuDma()
+ {
+     static constexpr uint32_t kFromIpu = 0x1000B000u;
+-    uint32_t &chcr = m_ioRegisters[kFromIpu];
++    const bool fastCache = ps2xFastIpuChcrEnabled();
++    IoRegCache *cache = fastCache ? &getIoRegCache(this) : nullptr;
++    uint32_t &chcr = fastCache ? cachedIoReg(m_ioRegisters, cache->fromIpuChcr, kFromIpu)
++                               : m_ioRegisters[kFromIpu];
+     if ((chcr & 0x100u) == 0u)
+         return;
+-    uint32_t &madr = m_ioRegisters[kFromIpu + 0x10u];
+-    uint32_t &qwc = m_ioRegisters[kFromIpu + 0x20u];
++    uint32_t &madr = fastCache ? cachedIoReg(m_ioRegisters, cache->fromIpuMadr, kFromIpu + 0x10u)
++                               : m_ioRegisters[kFromIpu + 0x10u];
++    uint32_t &qwc = fastCache ? cachedIoReg(m_ioRegisters, cache->fromIpuQwc, kFromIpu + 0x20u)
++                              : m_ioRegisters[kFromIpu + 0x20u];
+     // fromIPU stays active until the decoder has produced the requested quadwords.
+     uint32_t drainedTo = 0u;
+     while ((qwc & 0xFFFFu) != 0u && m_ipu.outputBytes() >= 16u)
+@@ -2726,6 +2800,11 @@
+             if (address == 0x1000B000u || address == 0x1000B400u)
+             {
+                 serviceIpuDma();
++                if (ps2xFastIpuChcrEnabled() && address == 0x1000B000u)
++                {
++                    IoRegCache &cache = getIoRegCache(this);
++                    return cachedIoReg(m_ioRegisters, cache.fromIpuChcr, 0x1000B000u);
++                }
+                 return m_ioRegisters[address];
+             }
+             // A drain parked on DMAC stall control is genuinely still running.
