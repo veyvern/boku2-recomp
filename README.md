@@ -70,6 +70,8 @@ Field-2251 RGBA and VRAM matched byte for byte, common source PCM matched, and n
 
 ## Development
 
+For an existing checkout, start with [project instructions](AGENTS.md) and the newest local `HANDOFF.md` checkpoint. [Antigravity setup and transfer guide](ANTIGRAVITY.md) covers the Windows workspace and retained experiments.
+
 Use the pinned PS2Recomp revision and apply the port patches in the documented order. The startup notes record the Windows build, local disc input, and replay checks. [Build and patch notes](notes/native-startup.md)
 
 <details>
@@ -123,9 +125,9 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 ### Next milestones
 
-1. Reduce shared VU1 and EE runtime costs. Use the wooded path, ferry, and bedroom as benchmark windows for guest speed, field-matched output, and audio underruns.
-2. Verify sustained traversal and diary save/load. Compare gameplay and cutscene timing against PCSX2.
-3. Verify save and reload with an isolated memory card and document the native build and launch steps.
+1. [Run affected tests offline](notes/development-tools.md#offline-test-selection) and [validate a runtime checkpoint](notes/performance-research.md#checkpoint-decision) for one expensive route. Require repeatable inputs, field parity and audio before comparing pier performance.
+2. Measure native VU1 and CPU changes on matched gameplay and ferry workloads. Confirm gains in both orders with matching output.
+3. Verify sustained movement, interactions, ordinary diary save and cold reload on an isolated card. Compare against PCSX2 and verify a clean Windows launch.
 
 ## Credits
 

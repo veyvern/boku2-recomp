@@ -1,64 +1,120 @@
 # AGENTS.md — PS2 Windows Port
 
-Read [README.md](README.md) for the verified disc and executable identity, hardware findings, reproduction commands, and the checkpoint for the next agent. Keep this file focused on coordination. Record new technical evidence in the handoff or a short, linked milestone note.
+Open the existing **PS2 Windows Port** Git root. In Antigravity use the local checkout and read [the transfer guide](ANTIGRAVITY.md) once. On every resume use the newest `## Resume` in this root's `HANDOFF.md`. A handover does not lift a pause. Use [README.md](README.md) for pinned inputs and [development tools](notes/development-tools.md) for procedures.
+
+## First decision on every resume
+
+1. Apply current user scope and any pause first. The coordinator checks [branch, dirty paths, newest local `## Resume` and owners](notes/development-tools.md#resume) once. Use the same checkout across accounts. For status only, verify the relevant result or owner and report changes without starting jobs. If context is missing, search older entries by run label or topic. Skip historical quick starts. On a clean clone, use [native startup](notes/native-startup.md) and tracked tests. Treat absent local evidence as unknown.
+2. Match the run manifest and actual outputs. **Verified** → reuse. **Live or queued** → follow the owner. **Partial** → preserve the prefix, identify the missing interval. **Absent** → reproduce only the necessary prerequisite. [Reuse the build tree](notes/development-tools.md#resume-an-interrupted-build), generated C++, PCH and tracking logs. Never force reuse by copying objects or touching timestamps.
+3. Name the decision, evidence gap, control and stop conditions. Aim for a [decisive local check](notes/development-tools.md#select-tests-by-changed-behavior) within 60 seconds of an edit. This is a target, never a timeout or reason to skip verification.
+
+## Continue through benchmarks
+
+During authorized port work, [checkpoint](#recover-interrupted-port-work) before long jobs and keep the turn active. Do independent work or wait for completion with a bounded timeout suited to the next expected event. Inspect only changed output, the first failure or the missing endpoint. A timeout alone proves nothing. Avoid duplicate launches and repeated unchanged status reports.
+
+Verify exit, required artifacts and comparisons. Advance immediately to the next authorized milestone. On failure preserve evidence, isolate the first mismatch and recover or continue another unblocked task. Stop only for completion, user pause, a genuine blocker or a session limit. Save the next step before yielding when possible.
 
 ## Goal and current baseline
 
-Deliver a working native x64 Windows port of the game in `../my ps2 game.iso` (boot executable `SCPS_150.26`) that the owner can build and play on their Windows PC. The deliverable is a Windows executable with build and launch instructions. It may use the project's C++ recompilation runtime and read game assets from the local disc image or an extracted copy. It must launch directly on Windows without requiring a separate PS2 emulator.
+Deliver a buildable C++ Windows x64 port of `SCPS_150.26` with build and launch instructions. Statically recompile EE code and link `ps2xRuntime` and `ps2xIOP`. Load the owner's `../my ps2 game.iso` or local extraction. Verify clean launch without the development checkout or a separate emulator. Keep the missing-disc diagnostic and CPU fallback. Exclude PCSX2, BIOS, profiling tools and captures from the release.
 
-The port is complete when it builds and launches on the owner's Windows PC, reaches the menu, runs playable gameplay, plays cutscenes and audio, accepts controller input, and saves and reloads progress. Compare rendering, audio, and timing against the PS2 reference. Treat a successful compile, synthetic test, or first frame as a milestone toward that goal.
+Completion requires working menus, gameplay, cutscenes, audio, controller input, ordinary diary save and cold reload on the owner's PC. Check rendering, audio and timing against the PS2 reference. Preserve known inputs and resolve controller mismatches before comparing routes.
 
-**Implementation approach:** Keep the game's Emotion Engine code statically recompiled to native C++. Use targeted runtime implementations for the verified pre-reboot BIOS services. At the title's first IOP reboot, let the built-in IOP runtime load the original modules from the local disc image in their original order. Use PCSX2 and the BIOS as development references. Add further service replacements only where a confirmed gap requires them.
+- **Performance first.** Reject lost guest work, divergent outputs or unsafe saves. Defer enhancements, 4K and 120 FPS until representative workloads sustain original speed.
+- **P0 — Offline testing.** Start with [affected offline cases](notes/development-tools.md#offline-test-selection). Compare the changed code with the reference on identical inputs. Prove the path ran and a deliberate mismatch fails. Keep a small regression case for each new failure. Skip scene traversal for routine edits.
+- **P0 — Runtime checkpoint trial in parallel.** Target one costly, repeatable prefix. [Validate one restart boundary](notes/performance-research.md#checkpoint-decision) before expanding. If state cannot be restored exactly, use a smaller subsystem capture. The [short diary replay](notes/development-tools.md#replay-alignment) gates the long pier comparison only. Continue independent work while it is unresolved.
+- **P0 — Native VU1.** Keep the translation and runtime. Rank [whole operations](notes/performance-research.md#whole-operation-test) by caller, inputs and first consumer. Test C++ packet generation offline. Vectorize independent work. Bypass packets only for a proven draw-only pass. Compile safe spans for live state. Retain interpreter fallback.
+- **P0 in parallel — CPU.** Test the largest recoverable delay outside VU1. Keep the [clock shortcut](notes/performance-research.md#fresh-runner-ferry) off by default. Counts alone cannot justify it.
+- **Multicore execution** — Keep one authority for guest time and event order. Separate simulation from presentation. Give existing workers independent batches with stable inputs, bounded queues and ordered results. Start early and wait at the first dependency. See the [native PC design](notes/performance-research.md#native-pc-multicore-design).
+- **Baseline.** PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827`. Record any new pin. The [fresh pier arrival](notes/native-startup.md#fresh-runner-reaches-the-pier) is verified. Keep [older windows](notes/development-tools.md#gate) separate. Check the latest evidence before claiming fresh bedroom movement, ordinary save or cold reload.
 
-- **Current milestone** — advance through the first [post-reboot FILEIO bind and open](notes/native-startup.md#verified-disc-rpc-patch). The Windows build now matches both reference CDVDFSV replies. The mapped VU1 launch remains open.
-- **Reference upstream** — PS2Recomp at `a25c97a4284aab547cbf6f50758238c8cf4ac827`. It is the inspected reference for feasibility. Record the exact upstream commit if a later milestone chooses a different base.
-- **Evidence status** — the Windows x64 title built and reached guest entry. A rendered title menu, frame comparison, and save round trip are pending.
+### When to replace guest work
 
+Preserve working paths and avoid a rewrite or engine migration. Check [dispatch coverage](notes/development-tools.md#dispatch-coverage) first. Limit manual analysis to missing targets, measured costs or reproduced failures. A quiet trace cannot establish unused hardware.
+
+- Preserve pre-reboot BIOS services, first IOP reboot module order and original IRX server priority. Use supported fallbacks for unhandled RPCs. Surface unknowns. Never fabricate success or skip guest work.
+- Remove redundant work first. For EE replacement verify image, entry, code and calling convention. Prove the measured calls reach a build-specific [override](https://github.com/ran-j/PS2Recomp/wiki/Game-Override-Hooks). Keep generation reproducible.
+- Guard before effects. Apply memory writes, status, errors, timing, callbacks and live I/O once. [Compare isolated copies](notes/performance-research.md#native-compatibility-layer), including unsupported inputs. Keep the original callable.
 
 ## Language and lower-end hardware
 
-The owner chose **C++** for the Windows port on 2026-12-12. Use the pinned PS2Recomp translator and C++ runtime as the baseline for compatibility checks. Reuse the existing hardware paths where tests establish the behavior we need. Record the runtime and graphics backend used in every result.
+Prioritize lower-end Windows PCs and integrated GPUs at PS2-equivalent resolution. Record device, OS, runtime, backend, scene and settings. Measure frame p50/p95, stalls and peak working set. Claim only tested hardware and workloads. Verify game events, input latency and continuous audio. Measure [completed guest fields per wall second](notes/performance-research.md#real-time-play-and-pcsx2-comparisons) separately from window FPS. Start wider playtests when responsive. Compare PCSX2 separately on matched hardware and settings. A benchmark win is optional for playtesting.
 
-Treat lower-end Windows PCs and integrated GPUs as a priority. Record a representative device, OS, graphics backend, scene, and settings with each result. Start at PS2-equivalent resolution and use a matched reference scene to check visuals, audio, and timing. Measure median and 95th-percentile frame times, peak working set, and stalls. State the supported floor only after it is tested. Pair every claimed speedup with a correctness check.
+Choose [representative windows](notes/development-tools.md#when-to-play) by measured cost. Reuse [runners and comparators](notes/performance-research.md#7-shorten-the-edit-to-evidence-loop) and matched PCSX2 evidence. Test checkers on good, mismatched and incomplete cases. Reserve local fixes for proven scene-specific causes.
+
+Require equivalent guest work before comparing time. Keep profiling separate. Stop on regression or noise. Confirm survivors beyond variation in both orders, including dispatch, conversion, sync and fallback costs. Check other windows before publishing. Track edit latency and launches avoided separately.
+
+### CPU and GPU work
+
+- The runner uses asynchronous CPU GS rasterization and OpenGL presentation. Separate geometry and packet costs from [raster and presentation](notes/gpu-acceleration.md#first-experiment). Test the largest exposed stall. For raster work start with the [four CPU checks](notes/windows-gs-smoke.md#patched-cpu-control) and an ordered offline `GSRasterBackend` segment. Include readback.
+- Use [local GPU tools](notes/development-tools.md#local-gpu-tools) and `PS2X_GS_STATS=1` only in diagnostic children. Time opt-in GPU changes against repeated CPU controls in a clean shell with stats unset, validation and capture off. Link the metrics from the handoff. Require [output, audio, latency and speed checks](notes/gpu-acceleration.md#acceptance). Retain CPU support. Keep VU1 scheduling and visible state on CPU until independence, overlap and exact parity are proven. Avoid per-call GPU waits.
+- With the first GPU pass, [compile and validate SPIR-V offline](notes/gpu-acceleration.md#shader-precompilation-and-pipeline-caching), reuse live pipelines, warm observed variants and test empty, restored and invalid local `VkPipelineCache` data. Synthetic results cover preparation only.
+
+### VU1 performance and session continuity
+
+Target **59.94 guest fields/s (16.683 ms/field)**. The [980-field pier recording](notes/performance-research.md#vu1-speedup-scenarios) left 27.84 ms/field outside VU calls. Recompute on the current build. Rank work by recoverable ms/field and report the remaining gap. Label projections separately.
+
+- Keep [loop carry](README.md#performance-checkpoint) off by default. The fresh results varied. [Rejected instruction schedules](notes/performance-research.md#whole-operation-test) and newer whole passes can share addresses. Reopen instruction tuning only for new measured cost or a whole-operation dependency.
+- Rank `0x0530` and `0x0288` by current caller and host cost. Use the [short pier sample](notes/development-tools.md#pier-sampling-check) for packets, long variants at both TOP positions for coverage. Verify image, generation, entry, pipeline and budget. Preserve cycles, pending writes and stamped PATH1. Reject before effects or at an exact exit. Test the next interpreter call.
+- Preserve [guest arithmetic](notes/performance-research.md#floating-point-changes). Avoid global `/fp:fast`, fast-math and blanket FMA contraction. Verify flags and defer only across proven unobserved intervals with pending tails intact. Add runtime workers only for [measured independent work](notes/performance-research.md#vu1-overlap-test) exceeding queue and synchronization costs. Confirm gains in guest time.
+
+Use the handoff in this repository. Files in the parent workspaces describe earlier work or unrelated projects.
 
 ## Organized identities
 
-Use these role labels in assignments and handoffs. They describe work ownership. A single agent can switch roles at a handoff. When delegation is requested, assign self-contained scopes and give each worker an explicit artifact or file boundary.
+Use these ownership labels in assignments and handoffs. A single agent may switch roles at a handoff. Keep one writer per file.
 
-| Identity | Owns | Hands off |
+- **Identity 1 — senior engineer / coordinator** owns scope, pins, build, integration, shared edits, verification, GitHub, `HANDOFF.md` and the timed slot.
+- **Identity 2 — senior reverse engineer** owns hash-bound ELF/IRX maps, addresses, uploads, launches, MMIO and IOP evidence. Report unresolved calls.
+- **Identity 3 — senior systems / rendering / performance engineer** uses verified mappings for runtime, DMA, graphics, I/O, movie and pacing tests. Report first divergence and coverage.
+
+### Parallel performance work
+
+After explicit resume use a coordinator and three parallel workers when available. The coordinator owns [test selection](notes/development-tools.md#offline-test-selection), shared integration and the single live timing slot. Start the three tasks below together. Without workers keep the same priorities locally.
+
+| Worker | Owns | First deliverable |
 | --- | --- | --- |
-| **[IDENTITY 1 — SENIOR ENGINEER / COORDINATOR]** | Scope, exact input and upstream pins, milestone tracking, integration, verification, and GitHub. Runs routine build and tooling tasks when scoped. Keeps a single authoritative handoff. | One bounded question and its acceptance check. Integrates evidence from Identities 2 and 3 and owns any approved commit or push. |
-| **[IDENTITY 2 — SENIOR REVERSE ENGINEER]** | ELF and IRX structure, function boundaries, guest addresses, vector microprogram uploads, MMIO, and IOP service evidence. Use REA and standalone PS2-capable Ghidra as appropriate. | A hash-bound function map with guest addresses, references, and unresolved indirect calls. Share a small set of decisive findings suitable for runtime work. |
-| **[IDENTITY 3 — SENIOR SYSTEMS / RENDERING / PERFORMANCE ENGINEER]** | PS2Recomp integration assessment, VIF/VU/GIF/GS and DMA parity, I/O and movie behavior, and frame pacing. Compares against a local PS2 reference when runtime tests are in scope. | The smallest proposed runtime change or measured compatibility result, with a regression check, first divergence, and remaining unknowns. |
+| CPU and EE | Scheduler, IPU, [dispatch](notes/development-tools.md#dispatch-coverage) and hot thread | Reproduce the first ferry work mismatch offline. Separate running time from waits and rank recoverable ms/field. |
+| Native VU1 | [Whole-operation fixtures](notes/performance-research.md#representative-vu1-cases) | Exercise reference, candidate and forced fallback. Check live state, cycle budget, packets and next consumer. Include misses in costs. |
+| Checkpoints and graphics | Restart boundary, ordered GS state, input and audio | Identify the cheapest safe boundary and stage a restore comparison plus incompatible-state rejection. Check the [first consumer](notes/gpu-acceleration.md#native-geometry-trial). Report missing state before requesting a live capture. |
 
-Identity 2 owns the title’s address map and open upload and launch questions. Identity 3 owns the pinned upstream coverage and synthetic runtime checks. Address-specific runtime experiments build on Identity 2's verified mapping. Identity 1 reconciles results and updates the checkpoint. Give overlapping files to one writer.
+Assign each question once. Reuse a worker with only changed inputs, constraints and next check. Start independent workers with fresh context when supported. Send a [self-contained brief](notes/development-tools.md#compact-worker-briefs). Inherit history only if essential context cannot be supplied reliably. Workers use separate outputs and return one finding, evidence locator, limit and next action. Default to a few lines, at most 150 words for routine reports. Surface blockers immediately and preserve safety details.
 
-Use the current coding model by default. Reserve GPT-6.2 Astra High (`openai/gpt-6.2-astra#high`) for the hardest blockers on the critical path, after focused checks have narrowed the failure and the default model cannot confidently resolve it. Give Astra one decision, the last verified result, and the smallest failing case. Return routine implementation and verification to the default model once the blocker is understood. Use the actual model name in a handoff when it matters. Keep related checks together, report deltas, and save the checkpoint before quota runs out.
+Use completion notifications or bounded waits. Recheck on a missed milestone, suspected stall, ownership change or user request. Time CPU and VU1 separately, then jointly if both pass. Never multiply gains. Verify a second workload before expanding. Reprofile after each accepted change. Track interpreter fallback reasons and frequency, preserve an offline reference and [revise estimates](notes/performance-research.md#progressive-replacement-plan) from measured effort.
+
+### Agent capabilities
+
+Use the current host's available models and tools. [Codex preferences](notes/development-tools.md#model-preferences) apply only in Codex. Antigravity needs no Codex account, session ID or model selection to follow these instructions. Use scripts for mechanical checks.
 
 ## Milestone and handoff format
 
-Keep one main question per assignment. Use a small test that can change the decision. Record the limits of the test alongside its result.
+Keep one question per assignment. Record one decision with its control, result, scope, first mismatch, evidence path and next check. Use the [resume format](#recover-interrupted-port-work) for continuity. Label evidence **static artifact**, **source**, **build/test**, **runtime** or **third-party** and claims **observed**, **inferred** or **unknown**. Include runtime build, scene, settings, phase and correctness with timings in the linked record.
 
-For each hard blocker, state one question that would change the fix before researching. Search the relevant developer forums and issue trackers, then check any useful leads against pinned SDK, emulator, or comparable port source and this title's trace. Record the finding, its limit, and the smallest test that could disprove it before implementing a compatibility change. Give subagents the search result so they do not repeat it.
-
-```text
-[IDENTITY <1|2|3> — <role>] [MODEL <actual, if relevant>]
-Goal — one decision or deliverable
-Grounding — README locator, ELF SHA-256, upstream commit, prior result
-Scope — artifact or files owned, authority for any runtime or external action
-Proof — command or observation, expected signal, falsifier, stop condition
-Handoff — result, exact changed paths or addresses, evidence locator, blocker, next probe
-```
-
-Label the evidence origin as **static artifact**, **source**, **build/test**, **runtime**, or **third-party**. Label claims **observed**, **inferred**, or **unknown**. A boot, menu, or first frame proves only that milestone. For runtime checks, record the exact build, scene, settings, phase reached, and first divergence. Pair performance comparisons with a correctness check.
+Reuse a blocker answer only while revision, failure and assumptions match. For a new hard blocker, ask what evidence would change the fix. [Search technical and community leads](notes/development-tools.md#hard-blockers) once, verify against source or trace, and share the finding, limit and falsifier.
 
 ## Tools and project workflow
 
-- **REA 7.1.0** for local artifact inspection. The Windows REA Ghidra adapter rejected the MIPS ELF. Use REA's raw code scan for register evidence and standalone PS2-capable Ghidra for deeper function recovery. Check the file hash before carrying addresses across sessions.
-- **Tokless and CodeGraph** for indexed source. Use `codegraph_explore` for callers and runtime flows when an index is available. CodeGraph applies to PS2Recomp source. Use binary tools for the ISO and ELF.
-- **Context Mode** for large logs or evidence files. Print the selected addresses, counters, or failure lines. Keep raw captures local.
-- **ProjectMem** when connected to this project. Follow the user's logging rules for issues, attempts, fixes, decisions, and gotchas. Use the exact project identity and avoid sensitive or bulky content.
-- **Principles and Ponytail** for small, complete changes. Reuse existing runtime behavior, trace callers, and verify a focused check before changing a subsystem.
-- **GitHub** — the coordinator commits and pushes each useful, reviewed project change to the private [`veyvern/boku2-windows-port`](https://github.com/veyvern/boku2-windows-port) repo. Use the owner's `veyvern` account or, for some milestone commits, the authorized `heavenlytalisman` account. Verify the selected GitHub account and remote before pushing, and use that account's commit identity for the change. Stage explicit paths and use this repo for project-owned port source, build files, tests, and progress notes. Keep commits small and include how each milestone was verified. Keep disc images, extracted files, firmware, saves, credentials, and generated evidence in local storage outside tracked files.
+- Use [source and binary tools](notes/development-tools.md#source-and-binary-lookups) where available. Verify hashes before reusing addresses. Match active patches to indexed sources. Trace callers and check focused behavior.
+- Prefer Context Mode and ProjectMem when connected. Run `pjm brief` once at the port root on resume. On this PC use [the registered port](ANTIGRAVITY.md#project-memory) for MCP writes. If unavailable, use local search and the handoff. Do not edit generated memory logs. Keep secrets and raw logs out. Return only decisive counters, the first mismatch and a locator.
+- Within current authorization, the coordinator verifies account, commit identity and remote for private [veyvern/boku2-windows-port](https://github.com/veyvern/boku2-windows-port). Use `veyvern` or the authorized `heavenlytalisman` milestone account. Stage explicit project-owned paths and commit and push reviewed changes in small verified units. Keep disc data, firmware, saves, credentials and generated evidence local.
 
-At a handoff, leave the next agent the baseline, what changed, what was verified, and the smallest pending check. A handoff records state and scope. Runtime and publishing actions follow the current user's authorization.
+## Shared checkout and replay coordination
+
+- One owner across sessions for timed native and PCSX2 runs. Check queued comparisons and watchers first. Keep heavy builds off the machine during timing. Combine compatible diagnostics after agreeing on fields, clocks, files and overhead. Peers can analyze earlier output and stage the next test.
+- Demonstrate the regression on control and fix. Before integration run affected checks and [all five matching Release IOP suites](notes/development-tools.md#build-and-regression-checks). Follow [patch order](notes/native-startup.md) and name the predecessor. For docs verify links, commands and claims without game replays.
+- Use a fresh copy of the same `mc0.ps2` beside each verified ELF. Preserve the original and verify the open. Align input by guest poll. Verify the expected scene after ordinary cold reload.
+- Count nested work once, mark unexplained time and distinguish running, ready and waiting. Missing required captures leave a comparison incomplete.
+
+## Recover interrupted port work
+
+The coordinator appends a short, self-contained entry to local `HANDOFF.md` before a long job, at a decision or before interruption. Refresh open jobs and queued dependencies even when unchanged. Keep full commands, hashes and details in linked artifacts. Include any missing essentials inline. Skip heartbeat entries.
+
+```text
+## Resume YYYY-MM-DD HH:mm ±HH:MM — <topic>
+Goal — current objective, user constraints, pause or scope limits
+Proof — last verified result, decision or rejection, manifest and evidence path
+Owners — open roles, active or queued labels, owner records, timing slot or none
+Next — first unfinished check per open task, command or locator, pass and stop conditions
+```
+
+After an account switch, restart or context loss, [reconcile disk and live ownership](notes/development-tools.md#resume) before acting. Preserve complete arms of [interrupted comparisons](notes/performance-research.md#interrupted-benchmarks). Use a fresh directory for retries and recheck controls for drift. Collect finished results, confirm ownership and resume unclaimed tasks from verified evidence. Restore requested parallel roles when available. If delegation is unavailable, record open roles, continue the highest-value local check and avoid retrying the same limit.
