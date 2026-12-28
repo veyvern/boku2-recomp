@@ -1,0 +1,1344 @@
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -932,6 +932,40 @@
+         const uint32x4_t rounded = vreinterpretq_u32_s32(vcvtaq_s32_f32(vfmaq_n_f32(top, vsubq_f32(bottom, top), fy)));
+         const uint8x8_t packed = vmovn_u16(vcombine_u16(vmovn_u32(rounded), vdup_n_u16(0)));
+         return vget_lane_u32(vreinterpret_u32_u8(packed), 0);
++#elif defined(_M_X64) || defined(__SSE2__)
++        if (fastGsRasterEnabled())
++        {
++            const __m128i zero = _mm_setzero_si128();
++            auto unpack4 = [&](uint32_t texel) -> __m128
++            {
++                __m128i v = _mm_cvtsi32_si128(static_cast<int>(texel));
++                v = _mm_unpacklo_epi8(v, zero);
++                v = _mm_unpacklo_epi16(v, zero);
++                return _mm_cvtepi32_ps(v);
++            };
++            const __m128 f00 = unpack4(c00);
++            const __m128 f10 = unpack4(c10);
++            const __m128 f01 = unpack4(c01);
++            const __m128 f11 = unpack4(c11);
++            const __m128 vfx = _mm_set1_ps(fx);
++            const __m128 vfy = _mm_set1_ps(fy);
++            const __m128 top = _mm_add_ps(f00, _mm_mul_ps(_mm_sub_ps(f10, f00), vfx));
++            const __m128 bottom = _mm_add_ps(f01, _mm_mul_ps(_mm_sub_ps(f11, f01), vfx));
++            const __m128 val = _mm_add_ps(top, _mm_mul_ps(_mm_sub_ps(bottom, top), vfy));
++            const __m128i trunc = _mm_cvttps_epi32(val);
++            const __m128 frac = _mm_sub_ps(val, _mm_cvtepi32_ps(trunc));
++            const __m128i roundUp = _mm_castps_si128(_mm_cmpge_ps(frac, _mm_set1_ps(0.5f)));
++            const __m128i rounded = _mm_sub_epi32(trunc, roundUp);
++            const __m128i p16 = _mm_packs_epi32(rounded, zero);
++            const __m128i p8 = _mm_packus_epi16(p16, zero);
++            return static_cast<uint32_t>(_mm_cvtsi128_si32(p8));
++        }
++        uint32_t out = 0u;
++        for (uint32_t shift = 0; shift < 32u; shift += 8u)
++            out |= static_cast<uint32_t>(lerpChannel(static_cast<uint8_t>(c00 >> shift), static_cast<uint8_t>(c10 >> shift),
++                                                     static_cast<uint8_t>(c01 >> shift), static_cast<uint8_t>(c11 >> shift), fx, fy))
++                   << shift;
++        return out;
+ #else
+         uint32_t out = 0u;
+         for (uint32_t shift = 0; shift < 32u; shift += 8u)
+@@ -1519,6 +1553,79 @@
+     return m_rasterParticipants != 0u ? m_rasterParticipants : defaultRasterParticipants();
+ }
+ 
++namespace
++{
++    thread_local const uint8_t *tl_spriteTexVramOverride = nullptr;
++    struct SpriteDeferredSelfAliasState
++    {
++        bool active = false;
++        bool writesDepth = false;
++        GSMem::TexturePageCache *outCache = nullptr;
++    };
++    thread_local SpriteDeferredSelfAliasState tl_spriteDeferredSelf{};
++
++    bool canComputeSpriteTexPage(uint32_t tpsm, uint32_t tbp0) noexcept
++    {
++        switch (tpsm)
++        {
++        case GS_PSM_CT32:
++        case GS_PSM_CT24:
++        case GS_PSM_Z32:
++        case GS_PSM_Z24:
++        case GS_PSM_T8H:
++        case GS_PSM_T4HL:
++        case GS_PSM_T4HH:
++        case GS_PSM_CT16:
++        case GS_PSM_CT16S:
++        case GS_PSM_Z16:
++        case GS_PSM_Z16S:
++            return true;
++        case GS_PSM_T8:
++        case GS_PSM_T4:
++            return (tbp0 % 32u) == 0u;
++        default:
++            return false;
++        }
++    }
++
++    uint32_t spriteTexPageBase(uint32_t tpsm, uint32_t tbp0, uint32_t tbw, int u, int v) noexcept
++    {
++        const uint32_t uu = static_cast<uint32_t>(u);
++        const uint32_t vv = static_cast<uint32_t>(v);
++        constexpr uint32_t kMask = ~(GSMem::TexturePageCache::kPageSize - 1u);
++        switch (tpsm)
++        {
++        case GS_PSM_CT32:
++        case GS_PSM_CT24:
++        case GS_PSM_T8H:
++        case GS_PSM_T4HL:
++        case GS_PSM_T4HH:
++            return GSMem::TargetOffset<GSMem::C32>(tbp0, tbw, uu, vv) & kMask;
++        case GS_PSM_Z32:
++        case GS_PSM_Z24:
++            return GSMem::TargetOffset<GSMem::Z32>(tbp0, tbw, uu, vv) & kMask;
++        case GS_PSM_CT16:
++            return GSMem::TargetOffset<GSMem::C16>(tbp0, tbw, uu, vv) & kMask;
++        case GS_PSM_CT16S:
++            return GSMem::TargetOffset<GSMem::C16S>(tbp0, tbw, uu, vv) & kMask;
++        case GS_PSM_Z16:
++            return GSMem::TargetOffset<GSMem::Z16>(tbp0, tbw, uu, vv) & kMask;
++        case GS_PSM_Z16S:
++            return GSMem::TargetOffset<GSMem::Z16S>(tbp0, tbw, uu, vv) & kMask;
++        case GS_PSM_T8:
++            return static_cast<uint32_t>(GSMem::PixelStorageTraits<GSMem::P8>::PageId(tbp0, tbw, uu, vv) %
++                                         GSMem::TexturePageCache::kPageCount) *
++                   GSMem::TexturePageCache::kPageSize;
++        case GS_PSM_T4:
++            return static_cast<uint32_t>(GSMem::PixelStorageTraits<GSMem::P4>::PageId(tbp0, tbw, uu, vv) %
++                                         GSMem::TexturePageCache::kPageCount) *
++                   GSMem::TexturePageCache::kPageSize;
++        default:
++            return 0u;
++        }
++    }
++}
++
+ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+ {
+     const GSDrawState &state = batch.state;
+@@ -1599,7 +1706,7 @@
+ 
+     auto drawAloneFastOrSerial = [&]()
+     {
+-        if (fastOpt && state.prim.type == GS_PRIM_SPRITE && batch.vertexCount >= 2u && RasterParticipants() > 1u)
++        if (fastOpt && state.prim.type == GS_PRIM_SPRITE && batch.vertexCount >= 2u)
+         {
+             const GSVertex &v0 = batch.vertices[0];
+             const GSVertex &v1 = batch.vertices[1];
+@@ -1627,222 +1734,323 @@
+                 const int drawX1 = clampInt(unclippedX1, ctx.scissor.x0, ctx.scissor.x1);
+                 const int drawY1 = clampInt(unclippedY1, ctx.scissor.y0, ctx.scissor.y1);
+                 const uint64_t area = static_cast<uint64_t>(drawX1 - drawX0 + 1) * static_cast<uint64_t>(drawY1 - drawY0 + 1);
+-                if (area >= kMinParallelPixels)
++                const bool parallelEligible = (RasterParticipants() > 1u && area >= kMinParallelPixels);
++                const uint32_t fbpBlock = GSInternal::framePageBaseToBlock(ctx.frame.fbp);
++                const PageSpan actualFrame = pageSpan(fbpBlock, fbw, ctx.frame.psm,
++                                                      static_cast<uint32_t>(drawX0), static_cast<uint32_t>(drawY0),
++                                                      static_cast<uint32_t>(drawX1), static_cast<uint32_t>(drawY1));
++                const PageSpan actualDepth = usesDepth
++                                                 ? pageSpan(GSInternal::framePageBaseToBlock(ctx.zbuf.zbp), fbw, ctx.zbuf.psm,
++                                                            static_cast<uint32_t>(drawX0), static_cast<uint32_t>(drawY0),
++                                                            static_cast<uint32_t>(drawX1), static_cast<uint32_t>(drawY1))
++                                                 : PageSpan{};
++                if (!spansOverlap(actualFrame, actualDepth))
+                 {
+-                    const uint32_t fbpBlock = GSInternal::framePageBaseToBlock(ctx.frame.fbp);
+-                    const PageSpan actualFrame = pageSpan(fbpBlock, fbw, ctx.frame.psm,
+-                                                          static_cast<uint32_t>(drawX0), static_cast<uint32_t>(drawY0),
+-                                                          static_cast<uint32_t>(drawX1), static_cast<uint32_t>(drawY1));
+-                    const PageSpan actualDepth = usesDepth
+-                                                     ? pageSpan(GSInternal::framePageBaseToBlock(ctx.zbuf.zbp), fbw, ctx.zbuf.psm,
+-                                                                static_cast<uint32_t>(drawX0), static_cast<uint32_t>(drawY0),
+-                                                                static_cast<uint32_t>(drawX1), static_cast<uint32_t>(drawY1))
+-                                                     : PageSpan{};
+-                    if (!spansOverlap(actualFrame, actualDepth))
++                    bool canRunParallel = false;
++                    bool oneToOneSelf = false;
++                    bool snapshotSelf = false;
++                    bool deferredSelf = false;
++                    PageSpan actualTex{};
++                    const uint32_t tbw = std::max<uint32_t>(ctx.tex0.tbw, 1u);
++                    const uint32_t tpsm = ctx.tex0.psm;
++                    const uint32_t tbp0 = ctx.tex0.tbp0;
++
++                    if (!state.prim.tme)
+                     {
+-                        bool canRunParallel = false;
+-                        bool oneToOneSelf = false;
+-                        if (!state.prim.tme)
++                        canRunParallel = parallelEligible;
++                    }
++                    else
++                    {
++                        const int texW = state.textureWidth;
++                        const int texH = state.textureHeight;
++                        float u0f, v0f, u1f, v1f;
++                        if (state.prim.fst)
+                         {
+-                            canRunParallel = true;
++                            u0f = static_cast<float>(v0.u >> 4);
++                            v0f = static_cast<float>(v0.v >> 4);
++                            u1f = static_cast<float>(v1.u >> 4);
++                            v1f = static_cast<float>(v1.v >> 4);
+                         }
+                         else
+                         {
+-                            const int texW = state.textureWidth;
+-                            const int texH = state.textureHeight;
+-                            float u0f, v0f, u1f, v1f;
++                            const float q0 = fabsQ(v0.q);
++                            const float q1 = fabsQ(v1.q);
++                            u0f = (v0.s / q0) * static_cast<float>(texW);
++                            v0f = (v0.t / q0) * static_cast<float>(texH);
++                            u1f = (v1.s / q1) * static_cast<float>(texW);
++                            v1f = (v1.t / q1) * static_cast<float>(texH);
++                        }
++                        const float spriteW = std::max(1.0f, static_cast<float>(spanX));
++                        const float spriteH = std::max(1.0f, static_cast<float>(spanY));
++                        const uint64_t clamp = ctx.clamp;
++                        const uint8_t wrapU = static_cast<uint8_t>(clamp & 0x3u);
++                        const uint8_t wrapV = static_cast<uint8_t>((clamp >> 2) & 0x3u);
++                        const uint16_t minUc = static_cast<uint16_t>((clamp >> 4) & 0x3FFu);
++                        const uint16_t maxUc = static_cast<uint16_t>((clamp >> 14) & 0x3FFu);
++                        const uint16_t minVc = static_cast<uint16_t>((clamp >> 24) & 0x3FFu);
++                        const uint16_t maxVc = static_cast<uint16_t>((clamp >> 34) & 0x3FFu);
++                        auto axisCoord = [&](float texF, int size) -> float
++                        {
+                             if (state.prim.fst)
+                             {
+-                                u0f = static_cast<float>(v0.u >> 4);
+-                                v0f = static_cast<float>(v0.v >> 4);
+-                                u1f = static_cast<float>(v1.u >> 4);
+-                                v1f = static_cast<float>(v1.v >> 4);
++                                const int fixed = static_cast<int>((texF * 16.0f) + 0.5f);
++                                const uint16_t sample = static_cast<uint16_t>(clampInt(fixed, 0, 0xFFFF));
++                                return static_cast<float>(sample) / 16.0f;
+                             }
+-                            else
++                            const float normalized = texF / static_cast<float>(size);
++                            const float invQ = 1.0f / fabsQ(1.0f);
++                            return normalized * invQ * static_cast<float>(size);
++                        };
++                        int minU = std::numeric_limits<int>::max(), maxU = 0;
++                        int minV = std::numeric_limits<int>::max(), maxV = 0;
++                        int firstU = 0, firstV = 0;
++                        int lastU = 0, lastV = 0;
++                        int lastRowFirstV = 0;
++                        bool matchX = !state.linearFilter;
++                        bool colsSameOrAfter = true;
++                        for (int x = drawX0; x <= drawX1; ++x)
++                        {
++                            const float tx = (static_cast<float>(x - x0) + 0.5f) / spriteW;
++                            const TextureAxis ax = PrepareTextureAxis(axisCoord(u0f + (u1f - u0f) * tx, texW), texW, wrapU, minUc, maxUc, state.linearFilter);
++                            if (x == drawX0) firstU = ax.c0;
++                            if (x == drawX1) lastU = state.linearFilter ? ax.c1 : ax.c0;
++                            minU = std::min(minU, ax.c0);
++                            maxU = std::max(maxU, ax.c0);
++                            if (ax.c0 >= drawX0 && ax.c0 <= drawX1 && ax.c0 < x)
++                                colsSameOrAfter = false;
++                            if (state.linearFilter)
+                             {
+-                                const float q0 = fabsQ(v0.q);
+-                                const float q1 = fabsQ(v1.q);
+-                                u0f = (v0.s / q0) * static_cast<float>(texW);
+-                                v0f = (v0.t / q0) * static_cast<float>(texH);
+-                                u1f = (v1.s / q1) * static_cast<float>(texW);
+-                                v1f = (v1.t / q1) * static_cast<float>(texH);
++                                minU = std::min(minU, ax.c1);
++                                maxU = std::max(maxU, ax.c1);
++                                if (ax.c1 >= drawX0 && ax.c1 <= drawX1 && ax.c1 < x)
++                                    colsSameOrAfter = false;
+                             }
+-                            const float spriteW = std::max(1.0f, static_cast<float>(spanX));
+-                            const float spriteH = std::max(1.0f, static_cast<float>(spanY));
+-                            const uint64_t clamp = ctx.clamp;
+-                            const uint8_t wrapU = static_cast<uint8_t>(clamp & 0x3u);
+-                            const uint8_t wrapV = static_cast<uint8_t>((clamp >> 2) & 0x3u);
+-                            const uint16_t minUc = static_cast<uint16_t>((clamp >> 4) & 0x3FFu);
+-                            const uint16_t maxUc = static_cast<uint16_t>((clamp >> 14) & 0x3FFu);
+-                            const uint16_t minVc = static_cast<uint16_t>((clamp >> 24) & 0x3FFu);
+-                            const uint16_t maxVc = static_cast<uint16_t>((clamp >> 34) & 0x3FFu);
+-                            auto axisCoord = [&](float texF, int size) -> float
++                            else if (ax.c0 != x)
+                             {
+-                                if (state.prim.fst)
++                                matchX = false;
++                            }
++                        }
++                        bool matchY = !state.linearFilter;
++                        bool rowsStrictlyAfter = true;
++                        bool rowsSameOrAfter = true;
++                        for (int y = drawY0; y <= drawY1; ++y)
++                        {
++                            const float ty = (static_cast<float>(y - y0) + 0.5f) / spriteH;
++                            const TextureAxis ay = PrepareTextureAxis(axisCoord(v0f + (v1f - v0f) * ty, texH), texH, wrapV, minVc, maxVc, state.linearFilter);
++                            if (y == drawY0) firstV = ay.c0;
++                            if (y == drawY1)
++                            {
++                                lastRowFirstV = ay.c0;
++                                lastV = state.linearFilter ? ay.c1 : ay.c0;
++                            }
++                            minV = std::min(minV, ay.c0);
++                            maxV = std::max(maxV, ay.c0);
++                            if (ay.c0 >= drawY0 && ay.c0 <= drawY1)
++                            {
++                                if (ay.c0 <= y) rowsStrictlyAfter = false;
++                                if (ay.c0 < y) rowsSameOrAfter = false;
++                            }
++                            if (state.linearFilter)
++                            {
++                                minV = std::min(minV, ay.c1);
++                                maxV = std::max(maxV, ay.c1);
++                                if (ay.c1 >= drawY0 && ay.c1 <= drawY1)
+                                 {
+-                                    const int fixed = static_cast<int>((texF * 16.0f) + 0.5f);
+-                                    const uint16_t sample = static_cast<uint16_t>(clampInt(fixed, 0, 0xFFFF));
+-                                    return static_cast<float>(sample) / 16.0f;
+-                                }
+-                                const float normalized = texF / static_cast<float>(size);
+-                                const float invQ = 1.0f / fabsQ(1.0f);
+-                                return normalized * invQ * static_cast<float>(size);
+-                            };
+-                            int minU = std::numeric_limits<int>::max(), maxU = 0;
+-                            int minV = std::numeric_limits<int>::max(), maxV = 0;
+-                            int firstU = 0, firstV = 0;
+-                            bool matchX = !state.linearFilter;
+-                            for (int x = drawX0; x <= drawX1; ++x)
+-                            {
+-                                const float tx = (static_cast<float>(x - x0) + 0.5f) / spriteW;
+-                                const TextureAxis ax = PrepareTextureAxis(axisCoord(u0f + (u1f - u0f) * tx, texW), texW, wrapU, minUc, maxUc, state.linearFilter);
+-                                if (x == drawX0) firstU = ax.c0;
+-                                minU = std::min(minU, ax.c0);
+-                                maxU = std::max(maxU, ax.c0);
+-                                if (state.linearFilter)
+-                                {
+-                                    minU = std::min(minU, ax.c1);
+-                                    maxU = std::max(maxU, ax.c1);
+-                                }
+-                                else if (ax.c0 != x)
+-                                {
+-                                    matchX = false;
++                                    if (ay.c1 <= y) rowsStrictlyAfter = false;
++                                    if (ay.c1 < y) rowsSameOrAfter = false;
+                                 }
+                             }
+-                            bool matchY = !state.linearFilter;
+-                            for (int y = drawY0; y <= drawY1; ++y)
++                            else if (ay.c0 != y)
+                             {
+-                                const float ty = (static_cast<float>(y - y0) + 0.5f) / spriteH;
+-                                const TextureAxis ay = PrepareTextureAxis(axisCoord(v0f + (v1f - v0f) * ty, texH), texH, wrapV, minVc, maxVc, state.linearFilter);
+-                                if (y == drawY0) firstV = ay.c0;
+-                                minV = std::min(minV, ay.c0);
+-                                maxV = std::max(maxV, ay.c0);
+-                                if (state.linearFilter)
+-                                {
+-                                    minV = std::min(minV, ay.c1);
+-                                    maxV = std::max(maxV, ay.c1);
+-                                }
+-                                else if (ay.c0 != y)
+-                                {
+-                                    matchY = false;
+-                                }
+-                            }
+-                            const uint32_t tbw = std::max<uint32_t>(ctx.tex0.tbw, 1u);
+-                            // A prior copied page that differs from the very first sampled texel's page is
+-                            // immediately evicted on pixel (drawX0, drawY0) in serial DrawPrimitive, so its
+-                            // stale copy is unobservable.
+-                            bool cacheMatchesOrEvicted = m_texturePageCache.MatchesVram(m_vram);
+-                            if (!cacheMatchesOrEvicted)
+-                            {
+-                                uint32_t cachedPage = 0u;
+-                                if (m_texturePageCache.CachedPage(cachedPage))
+-                                {
+-                                    const PageSpan firstSpan = pageSpan(ctx.tex0.tbp0, tbw, ctx.tex0.psm,
+-                                                                        static_cast<uint32_t>(std::max(0, firstU)),
+-                                                                        static_cast<uint32_t>(std::max(0, firstV)),
+-                                                                        static_cast<uint32_t>(std::max(0, firstU)),
+-                                                                        static_cast<uint32_t>(std::max(0, firstV)));
+-                                    if (!spanHasPage(firstSpan, cachedPage / GSMem::TexturePageCache::kPageSize))
+-                                        cacheMatchesOrEvicted = true;
+-                                }
+-                            }
+-                            if (cacheMatchesOrEvicted)
+-                            {
+-                                const PageSpan actualTex = pageSpan(ctx.tex0.tbp0, tbw, ctx.tex0.psm,
+-                                                                    static_cast<uint32_t>(std::max(0, minU)),
+-                                                                    static_cast<uint32_t>(std::max(0, minV)),
+-                                                                    static_cast<uint32_t>(std::max(0, maxU)),
+-                                                                    static_cast<uint32_t>(std::max(0, maxV)));
+-                                const bool texOverlapsWrite = spansOverlap(actualTex, actualFrame) ||
+-                                                              (writesDepth && spansOverlap(actualTex, actualDepth));
+-                                if (!texOverlapsWrite)
+-                                {
+-                                    canRunParallel = true;
+-                                }
+-                                else if (matchX && matchY && !usesDepth &&
+-                                         ctx.tex0.tbp0 == fbpBlock && tbw == fbw && ctx.tex0.psm == ctx.frame.psm &&
+-                                         (ctx.frame.psm == GS_PSM_CT32 || ctx.frame.psm == GS_PSM_CT24 ||
+-                                          ctx.frame.psm == GS_PSM_CT16 || ctx.frame.psm == GS_PSM_CT16S) &&
+-                                         (drawX1 - drawX0 + 1) > 64 && drawY1 > drawY0)
+-                                {
+-                                    canRunParallel = true;
+-                                    oneToOneSelf = true;
+-                                }
++                                matchY = false;
+                             }
+                         }
+-
+-                        if (canRunParallel)
++                        bool cacheMatchesOrEvicted = m_texturePageCache.MatchesVram(m_vram);
++                        if (!cacheMatchesOrEvicted)
+                         {
+-                            uint32_t livePage = 0u;
+-                            if (m_texturePageCache.LivePage(livePage))
++                            uint32_t cachedPage = 0u;
++                            if (m_texturePageCache.CachedPage(cachedPage))
+                             {
+-                                const uint32_t page = livePage / GSMem::TexturePageCache::kPageSize;
+-                                if (spanHasPage(actualFrame, page) || spanHasPage(actualDepth, page))
+-                                    m_texturePageCache.Snapshot(m_vram);
++                                const PageSpan firstSpan = pageSpan(tbp0, tbw, tpsm,
++                                                                    static_cast<uint32_t>(std::max(0, firstU)),
++                                                                    static_cast<uint32_t>(std::max(0, firstV)),
++                                                                    static_cast<uint32_t>(std::max(0, firstU)),
++                                                                    static_cast<uint32_t>(std::max(0, firstV)));
++                                if (!spanHasPage(firstSpan, cachedPage / GSMem::TexturePageCache::kPageSize))
++                                    cacheMatchesOrEvicted = true;
+                             }
+-                            std::array<uint32_t, 256> clutBuf{};
+-                            const uint32_t *clutPtr = nullptr;
+-                            if (indexedTex)
++                        }
++                        if (cacheMatchesOrEvicted)
++                        {
++                            actualTex = pageSpan(tbp0, tbw, tpsm,
++                                                 static_cast<uint32_t>(std::max(0, minU)),
++                                                 static_cast<uint32_t>(std::max(0, minV)),
++                                                 static_cast<uint32_t>(std::max(0, maxU)),
++                                                 static_cast<uint32_t>(std::max(0, maxV)));
++                            const bool texOverlapsWrite = spansOverlap(actualTex, actualFrame) ||
++                                                          (writesDepth && spansOverlap(actualTex, actualDepth));
++                            const bool isColorTarget = (ctx.frame.psm == GS_PSM_CT32 || ctx.frame.psm == GS_PSM_CT24 ||
++                                                        ctx.frame.psm == GS_PSM_CT16 || ctx.frame.psm == GS_PSM_CT16S);
++                            const bool sameLayout = (tbp0 == fbpBlock && tbw == fbw && tpsm == ctx.frame.psm && isColorTarget);
++                            const bool isInjectiveTarget = (drawX0 >= 0 && drawY0 >= 0 &&
++                                                            static_cast<uint32_t>(drawX1) < fbw * 64u &&
++                                                            (static_cast<uint32_t>(drawY1) / 32u + 1u) * fbw <= GSMem::TexturePageCache::kPageCount);
++                            const bool canPage = canComputeSpriteTexPage(tpsm, tbp0);
++
++                            if (!texOverlapsWrite)
+                             {
+-                                ExpandClut(state, clutBuf.data());
+-                                clutPtr = clutBuf.data();
++                                canRunParallel = parallelEligible;
+                             }
+-                            if (!m_workers || m_workers->participants() != RasterParticipants())
+-                                m_workers = std::make_unique<RasterWorkers>(RasterParticipants());
+-                            const int parallelEndY = oneToOneSelf ? (drawY1 - 1) : drawY1;
+-                            const uint32_t bands = m_workers->participants() * 4u;
+-                            const int totalRows = parallelEndY - drawY0 + 1;
+-                            const int rowsPerBand = std::max(8, ((totalRows + static_cast<int>(bands) - 1) / static_cast<int>(bands) + 7) & ~7);
+-                            std::vector<RowRange> ranges;
+-                            for (int r0 = drawY0; r0 <= parallelEndY; r0 += rowsPerBand)
+-                                ranges.push_back({r0, std::min(parallelEndY + 1, r0 + rowsPerBand)});
+-                            const uint32_t numBands = static_cast<uint32_t>(ranges.size());
+-                            if (m_bandCaches.size() < numBands)
+-                                m_bandCaches.resize(numBands);
+-                            for (uint32_t i = 0; i < numBands; ++i)
+-                                m_bandCaches[i].ResetForBand(false);
+-                            std::vector<RasterStats> bandStats(gsStatsEnabled() ? numBands : 0u);
+-                            m_workers->runBands(numBands, [&](uint32_t idx)
++                            else if (parallelEligible && matchX && matchY && !usesDepth && sameLayout &&
++                                     (drawX1 - drawX0 + 1) > 64 && drawY1 > drawY0)
+                             {
+-                                RasterContext rc{};
+-                                rc.rowBegin = ranges[idx].begin;
+-                                rc.rowEnd = ranges[idx].end;
+-                                rc.cache = &m_bandCaches[idx];
+-                                rc.clut = clutPtr;
+-                                rc.batched = true;
+-                                rc.stats = bandStats.empty() ? nullptr : &bandStats[idx];
+-                                DrawSprite(batch, rc);
+-                            });
+-                            for (const RasterStats &st : bandStats)
+-                                AddRasterStats(st);
+-
+-                            if (oneToOneSelf)
++                                canRunParallel = true;
++                                oneToOneSelf = true;
++                            }
++                            else if (parallelEligible && sameLayout && canPage && isInjectiveTarget &&
++                                     (!writesDepth || !spansOverlap(actualTex, actualDepth)) &&
++                                     (rowsStrictlyAfter || (rowsSameOrAfter && colsSameOrAfter)) &&
++                                     drawY1 > drawY0 &&
++                                     spriteTexPageBase(tpsm, tbp0, tbw, firstU, lastRowFirstV) !=
++                                         spriteTexPageBase(tpsm, tbp0, tbw, lastU, lastV))
+                             {
+-                                // Draw the final row serially with copy-on-miss so m_texturePageCache ends
+-                                // bit-exact with serial DrawPrimitive.
+-                                PrepareTexturePageCache(state);
+-                                RasterContext lastRc{};
+-                                lastRc.rowBegin = drawY1;
+-                                lastRc.rowEnd = drawY1 + 1;
+-                                lastRc.cache = &m_texturePageCache;
+-                                lastRc.clut = clutPtr;
+-                                lastRc.batched = false;
+-                                RasterStats lastStats{};
+-                                if (gsStatsEnabled())
+-                                    lastRc.stats = &lastStats;
+-                                DrawSprite(batch, lastRc);
+-                                m_texturePageCache.SetCopyOnMiss(false);
+-                                if (lastRc.stats)
+-                                    AddRasterStats(lastStats);
++                                canRunParallel = true;
++                                snapshotSelf = true;
+                             }
+-                            else if (state.prim.tme && numBands > 0u)
++                            else if (canPage && isInjectiveTarget &&
++                                     tpsm == GS_PSM_CT32 && (tbp0 % 32u) == 0u && !indexedTex && !state.texa.aem)
+                             {
+-                                uint32_t lastPage = 0u;
+-                                if (m_bandCaches[numBands - 1u].CachedPage(lastPage))
+-                                    m_texturePageCache.SetLivePage(lastPage);
++                                deferredSelf = true;
+                             }
+-                            return;
+                         }
++                    }
++
++                    auto runDeferredRows = [&](int rowBegin, int rowEnd, const uint32_t *clutPtr)
++                    {
++                        GSMem::TexturePageCache noCopyCache;
++                        noCopyCache.ResetForBand(false);
++                        RasterContext rc{};
++                        rc.rowBegin = rowBegin;
++                        rc.rowEnd = rowEnd;
++                        rc.cache = &noCopyCache;
++                        rc.clut = clutPtr;
++                        rc.batched = false;
++                        RasterStats stats{};
++                        if (gsStatsEnabled())
++                            rc.stats = &stats;
++                        tl_spriteDeferredSelf = {true, writesDepth, &m_texturePageCache};
++                        DrawSprite(batch, rc);
++                        tl_spriteDeferredSelf = {};
++                        if (rc.stats)
++                            AddRasterStats(stats);
++                    };
++
++                    if (canRunParallel)
++                    {
++                        uint32_t livePage = 0u;
++                        if (m_texturePageCache.LivePage(livePage))
++                        {
++                            const uint32_t page = livePage / GSMem::TexturePageCache::kPageSize;
++                            if (spanHasPage(actualFrame, page) || spanHasPage(actualDepth, page))
++                                m_texturePageCache.Snapshot(m_vram);
++                        }
++                        std::array<uint32_t, 256> clutBuf{};
++                        const uint32_t *clutPtr = nullptr;
++                        if (indexedTex)
++                        {
++                            ExpandClut(state, clutBuf.data());
++                            clutPtr = clutBuf.data();
++                        }
++                        if (!m_workers || m_workers->participants() != RasterParticipants())
++                            m_workers = std::make_unique<RasterWorkers>(RasterParticipants());
++                        const int parallelEndY = (oneToOneSelf || snapshotSelf) ? (drawY1 - 1) : drawY1;
++                        const uint32_t bands = m_workers->participants() * 4u;
++                        const int totalRows = parallelEndY - drawY0 + 1;
++                        const int rowsPerBand = std::max(8, ((totalRows + static_cast<int>(bands) - 1) / static_cast<int>(bands) + 7) & ~7);
++                        std::vector<RowRange> ranges;
++                        for (int r0 = drawY0; r0 <= parallelEndY; r0 += rowsPerBand)
++                            ranges.push_back({r0, std::min(parallelEndY + 1, r0 + rowsPerBand)});
++                        const uint32_t numBands = static_cast<uint32_t>(ranges.size());
++                        if (m_bandCaches.size() < numBands)
++                            m_bandCaches.resize(numBands);
++                        for (uint32_t i = 0; i < numBands; ++i)
++                            m_bandCaches[i].ResetForBand(false);
++                        std::vector<RasterStats> bandStats(gsStatsEnabled() ? numBands : 0u);
++
++                        const uint8_t *snapVram = nullptr;
++                        if (snapshotSelf)
++                        {
++                            thread_local std::vector<uint8_t> s_aloneVramSnapshot;
++                            if (s_aloneVramSnapshot.size() < GSMem::MEMORY_SIZE)
++                                s_aloneVramSnapshot.resize(GSMem::MEMORY_SIZE);
++                            for (uint32_t i = 0; i < actualTex.count; ++i)
++                            {
++                                const uint32_t page = (actualTex.first + i) % GSMem::TexturePageCache::kPageCount;
++                                const uint32_t off = page * GSMem::TexturePageCache::kPageSize;
++                                std::memcpy(s_aloneVramSnapshot.data() + off, m_vram + off, GSMem::TexturePageCache::kPageSize);
++                            }
++                            snapVram = s_aloneVramSnapshot.data();
++                        }
++
++                        m_workers->runBands(numBands, [&](uint32_t idx)
++                        {
++                            RasterContext rc{};
++                            rc.rowBegin = ranges[idx].begin;
++                            rc.rowEnd = ranges[idx].end;
++                            rc.cache = &m_bandCaches[idx];
++                            rc.clut = clutPtr;
++                            rc.batched = true;
++                            rc.stats = bandStats.empty() ? nullptr : &bandStats[idx];
++                            tl_spriteTexVramOverride = snapVram;
++                            DrawSprite(batch, rc);
++                            tl_spriteTexVramOverride = nullptr;
++                        });
++                        for (const RasterStats &st : bandStats)
++                            AddRasterStats(st);
++
++                        if (snapshotSelf)
++                        {
++                            runDeferredRows(drawY1, drawY1 + 1, clutPtr);
++                        }
++                        else if (oneToOneSelf)
++                        {
++                            // Draw the final row serially with copy-on-miss so m_texturePageCache ends
++                            // bit-exact with serial DrawPrimitive.
++                            PrepareTexturePageCache(state);
++                            RasterContext lastRc{};
++                            lastRc.rowBegin = drawY1;
++                            lastRc.rowEnd = drawY1 + 1;
++                            lastRc.cache = &m_texturePageCache;
++                            lastRc.clut = clutPtr;
++                            lastRc.batched = false;
++                            RasterStats lastStats{};
++                            if (gsStatsEnabled())
++                                lastRc.stats = &lastStats;
++                            DrawSprite(batch, lastRc);
++                            m_texturePageCache.SetCopyOnMiss(false);
++                            if (lastRc.stats)
++                                AddRasterStats(lastStats);
++                        }
++                        else if (state.prim.tme && numBands > 0u)
++                        {
++                            uint32_t lastPage = 0u;
++                            if (m_bandCaches[numBands - 1u].CachedPage(lastPage))
++                                m_texturePageCache.SetLivePage(lastPage);
++                        }
++                        return;
++                    }
++
++                    if (deferredSelf)
++                    {
++                        std::array<uint32_t, 256> clutBuf{};
++                        const uint32_t *clutPtr = nullptr;
++                        if (indexedTex)
++                        {
++                            ExpandClut(state, clutBuf.data());
++                            clutPtr = clutBuf.data();
++                        }
++                        runDeferredRows(drawY0, drawY1 + 1, clutPtr);
++                        return;
+                     }
+                 }
+             }
+@@ -4288,7 +4496,8 @@
+ 
+ PS2_FORCE_INLINE uint32_t GSCpuBackend::SampleTexel(const TextureSampler &sampler, int u, int v)
+ {
+-    return ConvertTexel(sampler, sampler.fetch(*sampler.cache, m_vram, sampler.tbp0, sampler.tbw, static_cast<u32>(u), static_cast<u32>(v)));
++    const uint8_t *texVram = tl_spriteTexVramOverride ? tl_spriteTexVramOverride : m_vram;
++    return ConvertTexel(sampler, sampler.fetch(*sampler.cache, texVram, sampler.tbp0, sampler.tbw, static_cast<u32>(u), static_cast<u32>(v)));
+ }
+ 
+ PS2_FORCE_INLINE uint32_t GSCpuBackend::ConvertTexel(const TextureSampler &sampler, uint32_t out)
+@@ -4322,8 +4531,9 @@
+ 
+     const float fx = u.frac;
+     const float fy = v.frac;
++    const uint8_t *texVram = tl_spriteTexVramOverride ? tl_spriteTexVramOverride : m_vram;
+     uint32_t quad[4];
+-    sampler.fetchQuad(*sampler.cache, m_vram, sampler.tbp0, sampler.tbw, static_cast<u32>(u.c0), static_cast<u32>(u.c1),
++    sampler.fetchQuad(*sampler.cache, texVram, sampler.tbp0, sampler.tbw, static_cast<u32>(u.c0), static_cast<u32>(u.c1),
+                       static_cast<u32>(v.c0), static_cast<u32>(v.c1), quad);
+     const uint32_t c00 = ConvertTexel(sampler, quad[0]);
+     const uint32_t c10 = ConvertTexel(sampler, quad[1]);
+@@ -4471,6 +4681,608 @@
+ 
+         const PixelPipeline pipe = MakePixelPipeline(state, raster);
+         const TextureSampler sampler = MakeTextureSampler(state, *raster.cache, raster.clut);
++        if (!raster.batched && tl_spriteDeferredSelf.active)
++        {
++            struct DeferredWrite
++            {
++                uint32_t offset;
++                uint32_t value;
++                uint8_t bytes;
++            };
++            thread_local std::vector<DeferredWrite> deferred;
++            deferred.clear();
++            uint32_t activePage = UINT32_MAX;
++            auto flushDeferred = [&]()
++            {
++                for (const DeferredWrite &w : deferred)
++                    std::memcpy(m_vram + w.offset, &w.value, w.bytes);
++                deferred.clear();
++            };
++            auto switchPage = [&](uint32_t page)
++            {
++                if (page != activePage)
++                {
++                    if (!deferred.empty())
++                        flushDeferred();
++                    activePage = page;
++                }
++            };
++
++            const bool deferWritesDepth = tl_spriteDeferredSelf.writesDepth;
++            const uint32_t tpsm = sampler.psm;
++            const uint32_t tbp0 = sampler.tbp0;
++            const uint32_t tbw = std::max<uint32_t>(sampler.tbw, 1u);
++            const bool alignedCT32Tex = (tpsm == GS_PSM_CT32 && (tbp0 % 32u) == 0u && !sampler.clut && !state.texa.aem);
++            const uint32_t baseTexPage = tbp0 / 32u;
++            const bool simpleCT32Target = (pipe.fpsm == GS_PSM_CT32 && (pipe.fbp % 32u) == 0u &&
++                                           !deferWritesDepth && pipe.ztestMethod == 1u &&
++                                           (ctx.test & 0x1u) == 0u && !pipe.destinationAlphaTestNeedsRead &&
++                                           ctx.frame.fbmsk == 0u && !pipe.fge && !state.pabe && !pipe.fbaSetsAlpha);
++            const uint32_t baseFramePage = pipe.fbp / 32u;
++            const uint32_t fbwLocal = pipe.fbw;
++
++            if (alignedCT32Tex && simpleCT32Target)
++            {
++                thread_local std::array<uint32_t, 2048> defOff;
++                thread_local std::array<uint32_t, 2048> defVal;
++                uint32_t defCount = 0u;
++                auto flushFast = [&]()
++                {
++                    for (uint32_t i = 0u; i < defCount; ++i)
++                        std::memcpy(m_vram + defOff[i], &defVal[i], 4u);
++                    defCount = 0u;
++                };
++                auto switchFast = [&](uint32_t page)
++                {
++                    if (page != activePage)
++                    {
++                        if (defCount != 0u)
++                            flushFast();
++                        activePage = page;
++                    }
++                };
++
++                const bool blends = state.prim.abe != 0u;
++                const uint8_t asel = pipe.asel, bsel = pipe.bsel, csel = pipe.csel, dsel = pipe.dsel, fix = pipe.fix;
++                auto pickRGB = [](uint8_t sel, int cs, int cd) -> int
++                {
++                    return (sel == 0u) ? cs : ((sel == 1u) ? cd : 0);
++                };
++
++                for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
++                {
++                    float ty = (static_cast<float>(y - unclippedY0) + 0.5f) / spriteH;
++                    float texVf = v0f + (v1f - v0f) * ty;
++                    const TextureAxis row = PrepareTextureAxis(axisCoordinate(texVf, texH), texH, wrapV, minV, maxV, state.linearFilter);
++                    const uint32_t r0PageRow = (static_cast<uint32_t>(row.c0) >> 5u) * tbw;
++                    const uint32_t r1PageRow = (static_cast<uint32_t>(row.c1) >> 5u) * tbw;
++                    const bool sameRowPage = (!sampler.linear || (r0PageRow == r1PageRow));
++                    const auto &c32Row0 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c0) & 31u];
++                    const auto &c32Row1 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c1) & 31u];
++                    const float fy = row.frac;
++                    const uint32_t dstPageRow = (static_cast<uint32_t>(y) >> 5u) * fbwLocal;
++                    const auto &dstTbl = GSMem::PageTableC32[0][static_cast<uint32_t>(y) & 31u];
++
++                    for (int x = drawX0; x <= drawX1; ++x)
++                    {
++                        const TextureAxis &col = columns[static_cast<size_t>(x - drawX0)];
++                        uint32_t texel = 0u;
++                        if (!sampler.linear)
++                        {
++                            const uint32_t u0 = static_cast<uint32_t>(col.c0);
++                            const uint32_t p00 = ((baseTexPage + r0PageRow + (u0 >> 6u)) & 511u) << 13u;
++                            switchFast(p00);
++                            std::memcpy(&texel, m_vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
++                        }
++                        else
++                        {
++                            const uint32_t u0 = static_cast<uint32_t>(col.c0);
++                            const uint32_t u1 = static_cast<uint32_t>(col.c1);
++                            const uint32_t uc0 = u0 >> 6u;
++                            const uint32_t uc1 = u1 >> 6u;
++                            uint32_t c00, c10, c01, c11;
++                            if (sameRowPage && uc0 == uc1)
++                            {
++                                const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
++                                switchFast(p00);
++                                const uint8_t *pagePtr = m_vram + p00;
++                                std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
++                                std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
++                                std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
++                                std::memcpy(&c11, pagePtr + (static_cast<uint32_t>(c32Row1[u1 & 63u]) << 2u), 4u);
++                            }
++                            else
++                            {
++                                const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
++                                const uint32_t p10 = ((baseTexPage + r0PageRow + uc1) & 511u) << 13u;
++                                const uint32_t p01 = ((baseTexPage + r1PageRow + uc0) & 511u) << 13u;
++                                const uint32_t p11 = ((baseTexPage + r1PageRow + uc1) & 511u) << 13u;
++                                switchFast(p00);
++                                std::memcpy(&c00, m_vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
++                                switchFast(p10);
++                                std::memcpy(&c10, m_vram + p10 + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
++                                switchFast(p01);
++                                std::memcpy(&c01, m_vram + p01 + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
++                                switchFast(p11);
++                                std::memcpy(&c11, m_vram + p11 + (static_cast<uint32_t>(c32Row1[u1 & 63u]) << 2u), 4u);
++                            }
++                            const float fx = col.frac;
++                            if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
++                            {
++                                texel = lerpTexels(c00, c10, c01, c11, fx, fy);
++                            }
++                            else
++                            {
++                                const uint8_t lr = lerpChannel(static_cast<uint8_t>(c00 & 0xFFu), static_cast<uint8_t>(c10 & 0xFFu),
++                                                               static_cast<uint8_t>(c01 & 0xFFu), static_cast<uint8_t>(c11 & 0xFFu), fx, fy);
++                                const uint8_t lg = lerpChannel(static_cast<uint8_t>((c00 >> 8) & 0xFFu), static_cast<uint8_t>((c10 >> 8) & 0xFFu),
++                                                               static_cast<uint8_t>((c01 >> 8) & 0xFFu), static_cast<uint8_t>((c11 >> 8) & 0xFFu), fx, fy);
++                                const uint8_t lb = lerpChannel(static_cast<uint8_t>((c00 >> 16) & 0xFFu), static_cast<uint8_t>((c10 >> 16) & 0xFFu),
++                                                               static_cast<uint8_t>((c01 >> 16) & 0xFFu), static_cast<uint8_t>((c11 >> 16) & 0xFFu), fx, fy);
++                                const uint8_t la = lerpChannel(static_cast<uint8_t>((c00 >> 24) & 0xFFu), static_cast<uint8_t>((c10 >> 24) & 0xFFu),
++                                                               static_cast<uint8_t>((c01 >> 24) & 0xFFu), static_cast<uint8_t>((c11 >> 24) & 0xFFu), fx, fy);
++                                texel = static_cast<uint32_t>(lr) | (static_cast<uint32_t>(lg) << 8) |
++                                        (static_cast<uint32_t>(lb) << 16) | (static_cast<uint32_t>(la) << 24);
++                            }
++                        }
++                        const TextureCombineResult color = combineTexture(
++                            tex, r, g, b, a,
++                            static_cast<uint8_t>(texel & 0xFFu),
++                            static_cast<uint8_t>((texel >> 8) & 0xFFu),
++                            static_cast<uint8_t>((texel >> 16) & 0xFFu),
++                            static_cast<uint8_t>((texel >> 24) & 0xFFu));
++                        const uint32_t ux = static_cast<uint32_t>(x);
++                        const uint32_t dstPage = ((baseFramePage + dstPageRow + (ux >> 6u)) & 511u) << 13u;
++                        const uint32_t fOff = dstPage + (static_cast<uint32_t>(dstTbl[ux & 63u]) << 2u);
++                        uint32_t pixel = 0u;
++                        if (blends)
++                        {
++                            uint32_t dst = 0u;
++                            std::memcpy(&dst, m_vram + fOff, 4u);
++                            const int dr = static_cast<int>(dst & 0xFFu);
++                            const int dg = static_cast<int>((dst >> 8) & 0xFFu);
++                            const int db = static_cast<int>((dst >> 16) & 0xFFu);
++                            const int da = static_cast<int>((dst >> 24) & 0xFFu);
++                            const int cAlpha = (csel == 0u) ? static_cast<int>(color.a) : ((csel == 1u) ? da : static_cast<int>(fix));
++                            const uint8_t br = clampU8(((pickRGB(asel, color.r, dr) - pickRGB(bsel, color.r, dr)) * cAlpha >> 7) + pickRGB(dsel, color.r, dr));
++                            const uint8_t bg = clampU8(((pickRGB(asel, color.g, dg) - pickRGB(bsel, color.g, dg)) * cAlpha >> 7) + pickRGB(dsel, color.g, dg));
++                            const uint8_t bb = clampU8(((pickRGB(asel, color.b, db) - pickRGB(bsel, color.b, db)) * cAlpha >> 7) + pickRGB(dsel, color.b, db));
++                            pixel = pack32(br, bg, bb, color.a);
++                        }
++                        else
++                        {
++                            pixel = pack32(color.r, color.g, color.b, color.a);
++                        }
++                        if (dstPage == activePage)
++                        {
++                            defOff[defCount] = fOff;
++                            defVal[defCount] = pixel;
++                            ++defCount;
++                        }
++                        else
++                        {
++                            std::memcpy(m_vram + fOff, &pixel, 4u);
++                        }
++                        ++writtenPixels;
++                    }
++                }
++                if (activePage != UINT32_MAX && tl_spriteDeferredSelf.outCache)
++                {
++                    if (defCount == 0u)
++                    {
++                        tl_spriteDeferredSelf.outCache->SetLivePage(activePage);
++                    }
++                    else
++                    {
++                        tl_spriteDeferredSelf.outCache->SetCopy(m_vram + activePage, activePage);
++                        flushFast();
++                    }
++                }
++                if (raster.stats)
++                {
++                    const uint64_t box = static_cast<uint64_t>(raster.lastRow(drawY1) - raster.firstRow(drawY0) + 1) *
++                                         static_cast<uint64_t>(drawX1 - drawX0 + 1);
++                    raster.stats->boxPixels += box;
++                    raster.stats->insidePixels += box;
++                    raster.stats->writtenPixels += writtenPixels;
++                    raster.stats->texSamples += box;
++                }
++                return;
++            }
++
++            auto runDeferred = [&](auto frameFormat, auto depthFormat)
++            {
++                constexpr uint32_t kFrame = decltype(frameFormat)::value;
++                constexpr uint32_t kDepth = decltype(depthFormat)::value;
++                const uint8_t frameBytes = (pipe.fpsm == GS_PSM_CT16 || pipe.fpsm == GS_PSM_CT16S) ? 2u : 4u;
++                const uint8_t depthBytes = (pipe.zpsm == GS_PSM_Z16 || pipe.zpsm == GS_PSM_Z16S) ? 2u : 4u;
++                for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
++                {
++                    float ty = (static_cast<float>(y - unclippedY0) + 0.5f) / spriteH;
++                    float texVf = v0f + (v1f - v0f) * ty;
++                    const TextureAxis row = PrepareTextureAxis(axisCoordinate(texVf, texH), texH, wrapV, minV, maxV, state.linearFilter);
++                    const uint32_t r0PageRow = (static_cast<uint32_t>(row.c0) >> 5u) * tbw;
++                    const uint32_t r1PageRow = (static_cast<uint32_t>(row.c1) >> 5u) * tbw;
++                    const bool sameCT32RowPage = alignedCT32Tex && (!sampler.linear || (r0PageRow == r1PageRow));
++                    const auto &c32Row0 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c0) & 31u];
++                    const auto &c32Row1 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c1) & 31u];
++                    const float fy = row.frac;
++                    SpanPixels span;
++
++                    for (int x = drawX0; x <= drawX1; )
++                    {
++                        if constexpr (kFrame != kAnyTarget && kDepth != kAnyTarget)
++                        {
++                            if (sameCT32RowPage)
++                            {
++                                const TextureAxis &firstCol = columns[static_cast<size_t>(x - drawX0)];
++                                const uint32_t u0First = static_cast<uint32_t>(firstCol.c0);
++                                const uint32_t ucFirst = u0First >> 6u;
++                                if (!sampler.linear || (static_cast<uint32_t>(firstCol.c1) >> 6u) == ucFirst)
++                                {
++                                    const int maxCount = std::min(SpanPixels::kMax, drawX1 - x + 1);
++                                    int run = 1;
++                                    while (run < maxCount)
++                                    {
++                                        const TextureAxis &c = columns[static_cast<size_t>(x + run - drawX0)];
++                                        if ((static_cast<uint32_t>(c.c0) >> 6u) != ucFirst)
++                                            break;
++                                        if (sampler.linear && (static_cast<uint32_t>(c.c1) >> 6u) != ucFirst)
++                                            break;
++                                        ++run;
++                                    }
++                                    if (run >= 4)
++                                    {
++                                        const uint32_t p00 = ((baseTexPage + r0PageRow + ucFirst) & 511u) << 13u;
++                                        switchPage(p00);
++                                        const uint8_t *pagePtr = m_vram + p00;
++                                        span.count = run;
++                                        for (int i = 0; i < run; ++i)
++                                        {
++                                            const TextureAxis &col = columns[static_cast<size_t>(x + i - drawX0)];
++                                            uint32_t texel = 0u;
++                                            if (!sampler.linear)
++                                            {
++                                                std::memcpy(&texel, pagePtr + (static_cast<uint32_t>(c32Row0[static_cast<uint32_t>(col.c0) & 63u]) << 2u), 4u);
++                                            }
++                                            else
++                                            {
++                                                uint32_t c00, c10, c01, c11;
++                                                const uint32_t u0 = static_cast<uint32_t>(col.c0) & 63u;
++                                                const uint32_t u1 = static_cast<uint32_t>(col.c1) & 63u;
++                                                std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0]) << 2u), 4u);
++                                                std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1]) << 2u), 4u);
++                                                std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0]) << 2u), 4u);
++                                                std::memcpy(&c11, pagePtr + (static_cast<uint32_t>(c32Row1[u1]) << 2u), 4u);
++                                                const float fx = col.frac;
++                                                if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
++                                                {
++                                                    texel = lerpTexels(c00, c10, c01, c11, fx, fy);
++                                                }
++                                                else
++                                                {
++                                                    const uint8_t lr = lerpChannel(static_cast<uint8_t>(c00 & 0xFFu), static_cast<uint8_t>(c10 & 0xFFu),
++                                                                                   static_cast<uint8_t>(c01 & 0xFFu), static_cast<uint8_t>(c11 & 0xFFu), fx, fy);
++                                                    const uint8_t lg = lerpChannel(static_cast<uint8_t>((c00 >> 8) & 0xFFu), static_cast<uint8_t>((c10 >> 8) & 0xFFu),
++                                                                                   static_cast<uint8_t>((c01 >> 8) & 0xFFu), static_cast<uint8_t>((c11 >> 8) & 0xFFu), fx, fy);
++                                                    const uint8_t lb = lerpChannel(static_cast<uint8_t>((c00 >> 16) & 0xFFu), static_cast<uint8_t>((c10 >> 16) & 0xFFu),
++                                                                                   static_cast<uint8_t>((c01 >> 16) & 0xFFu), static_cast<uint8_t>((c11 >> 16) & 0xFFu), fx, fy);
++                                                    const uint8_t la = lerpChannel(static_cast<uint8_t>((c00 >> 24) & 0xFFu), static_cast<uint8_t>((c10 >> 24) & 0xFFu),
++                                                                                   static_cast<uint8_t>((c01 >> 24) & 0xFFu), static_cast<uint8_t>((c11 >> 24) & 0xFFu), fx, fy);
++                                                    texel = static_cast<uint32_t>(lr) | (static_cast<uint32_t>(lg) << 8) |
++                                                            (static_cast<uint32_t>(lb) << 16) | (static_cast<uint32_t>(la) << 24);
++                                                }
++                                            }
++                                            const TextureCombineResult color = combineTexture(
++                                                tex, r, g, b, a,
++                                                static_cast<uint8_t>(texel & 0xFFu),
++                                                static_cast<uint8_t>((texel >> 8) & 0xFFu),
++                                                static_cast<uint8_t>((texel >> 16) & 0xFFu),
++                                                static_cast<uint8_t>((texel >> 24) & 0xFFu));
++                                            span.x[i] = x + i;
++                                            span.z[i] = static_cast<int>(z1);
++                                            span.r[i] = color.r;
++                                            span.g[i] = color.g;
++                                            span.b[i] = color.b;
++                                            span.a[i] = color.a;
++                                            span.fog[i] = v1.fog;
++                                        }
++
++                                        constexpr uint32_t kMask = ~(GSMem::TexturePageCache::kPageSize - 1u);
++                                        const uint32_t fPage0 = GSMem::TargetOffset<static_cast<GSMem::PixelStorageMode>(kFrame)>(
++                                                                    pipe.fbp, pipe.fbw, static_cast<u32>(x), static_cast<u32>(y)) & kMask;
++                                        const uint32_t fPage1 = GSMem::TargetOffset<static_cast<GSMem::PixelStorageMode>(kFrame)>(
++                                                                    pipe.fbp, pipe.fbw, static_cast<u32>(x + run - 1), static_cast<u32>(y)) & kMask;
++                                        const bool hitsFrame = (fPage0 == activePage || fPage1 == activePage);
++                                        bool hitsDepth = false;
++                                        if (deferWritesDepth)
++                                        {
++                                            const uint32_t dPage0 = GSMem::TargetOffset<static_cast<GSMem::PixelStorageMode>(kDepth)>(
++                                                                        pipe.zbp, pipe.fbw, static_cast<u32>(x), static_cast<u32>(y)) & kMask;
++                                            const uint32_t dPage1 = GSMem::TargetOffset<static_cast<GSMem::PixelStorageMode>(kDepth)>(
++                                                                        pipe.zbp, pipe.fbw, static_cast<u32>(x + run - 1), static_cast<u32>(y)) & kMask;
++                                            hitsDepth = (dPage0 == activePage || dPage1 == activePage);
++                                        }
++
++                                        if (!hitsFrame && !hitsDepth)
++                                        {
++                                            writtenPixels += WriteSpanFor<kFrame, kDepth>(pipe, y, span);
++                                        }
++                                        else
++                                        {
++                                            uint32_t fOffs[SpanPixels::kMax];
++                                            uint32_t savedF[SpanPixels::kMax];
++                                            uint32_t dOffs[SpanPixels::kMax];
++                                            uint32_t savedD[SpanPixels::kMax];
++                                            if (hitsFrame)
++                                            {
++                                                for (int i = 0; i < run; ++i)
++                                                {
++                                                    fOffs[i] = GSMem::TargetOffset<static_cast<GSMem::PixelStorageMode>(kFrame)>(
++                                                        pipe.fbp, pipe.fbw, static_cast<u32>(x + i), static_cast<u32>(y));
++                                                    if ((fOffs[i] & kMask) == activePage)
++                                                        std::memcpy(&savedF[i], m_vram + fOffs[i], frameBytes);
++                                                }
++                                            }
++                                            if (hitsDepth)
++                                            {
++                                                for (int i = 0; i < run; ++i)
++                                                {
++                                                    dOffs[i] = GSMem::TargetOffset<static_cast<GSMem::PixelStorageMode>(kDepth)>(
++                                                        pipe.zbp, pipe.fbw, static_cast<u32>(x + i), static_cast<u32>(y));
++                                                    if ((dOffs[i] & kMask) == activePage)
++                                                        std::memcpy(&savedD[i], m_vram + dOffs[i], depthBytes);
++                                                }
++                                            }
++                                            writtenPixels += WriteSpanFor<kFrame, kDepth>(pipe, y, span);
++                                            if (hitsFrame)
++                                            {
++                                                for (int i = 0; i < run; ++i)
++                                                {
++                                                    if ((fOffs[i] & kMask) == activePage)
++                                                    {
++                                                        uint32_t newVal = 0u;
++                                                        std::memcpy(&newVal, m_vram + fOffs[i], frameBytes);
++                                                        if (newVal != savedF[i])
++                                                        {
++                                                            std::memcpy(m_vram + fOffs[i], &savedF[i], frameBytes);
++                                                            deferred.push_back({fOffs[i], newVal, frameBytes});
++                                                        }
++                                                    }
++                                                }
++                                            }
++                                            if (hitsDepth)
++                                            {
++                                                for (int i = 0; i < run; ++i)
++                                                {
++                                                    if ((dOffs[i] & kMask) == activePage)
++                                                    {
++                                                        uint32_t newVal = 0u;
++                                                        std::memcpy(&newVal, m_vram + dOffs[i], depthBytes);
++                                                        if (newVal != savedD[i])
++                                                        {
++                                                            std::memcpy(m_vram + dOffs[i], &savedD[i], depthBytes);
++                                                            deferred.push_back({dOffs[i], newVal, depthBytes});
++                                                        }
++                                                    }
++                                                }
++                                            }
++                                        }
++                                        x += run;
++                                        continue;
++                                    }
++                                }
++                            }
++                        }
++
++                        const TextureAxis &col = columns[static_cast<size_t>(x - drawX0)];
++                        uint32_t texel = 0u;
++                        if (alignedCT32Tex)
++                        {
++                            if (!sampler.linear)
++                            {
++                                const uint32_t u0 = static_cast<uint32_t>(col.c0);
++                                const uint32_t p00 = ((baseTexPage + r0PageRow + (u0 >> 6u)) & 511u) << 13u;
++                                switchPage(p00);
++                                std::memcpy(&texel, m_vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
++                            }
++                            else
++                            {
++                                const uint32_t u0 = static_cast<uint32_t>(col.c0);
++                                const uint32_t u1 = static_cast<uint32_t>(col.c1);
++                                const uint32_t uc0 = u0 >> 6u;
++                                const uint32_t uc1 = u1 >> 6u;
++                                uint32_t c00, c10, c01, c11;
++                                if (sameCT32RowPage && uc0 == uc1)
++                                {
++                                    const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
++                                    switchPage(p00);
++                                    const uint8_t *pagePtr = m_vram + p00;
++                                    std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
++                                    std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
++                                    std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
++                                    std::memcpy(&c11, pagePtr + (static_cast<uint32_t>(c32Row1[u1 & 63u]) << 2u), 4u);
++                                }
++                                else
++                                {
++                                    const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
++                                    const uint32_t p10 = ((baseTexPage + r0PageRow + uc1) & 511u) << 13u;
++                                    const uint32_t p01 = ((baseTexPage + r1PageRow + uc0) & 511u) << 13u;
++                                    const uint32_t p11 = ((baseTexPage + r1PageRow + uc1) & 511u) << 13u;
++                                    switchPage(p00);
++                                    std::memcpy(&c00, m_vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
++                                    switchPage(p10);
++                                    std::memcpy(&c10, m_vram + p10 + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
++                                    switchPage(p01);
++                                    std::memcpy(&c01, m_vram + p01 + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
++                                    switchPage(p11);
++                                    std::memcpy(&c11, m_vram + p11 + (static_cast<uint32_t>(c32Row1[u1 & 63u]) << 2u), 4u);
++                                }
++                                const float fx = col.frac;
++                                if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
++                                {
++                                    texel = lerpTexels(c00, c10, c01, c11, fx, fy);
++                                }
++                                else
++                                {
++                                    const uint8_t lr = lerpChannel(static_cast<uint8_t>(c00 & 0xFFu), static_cast<uint8_t>(c10 & 0xFFu),
++                                                                   static_cast<uint8_t>(c01 & 0xFFu), static_cast<uint8_t>(c11 & 0xFFu), fx, fy);
++                                    const uint8_t lg = lerpChannel(static_cast<uint8_t>((c00 >> 8) & 0xFFu), static_cast<uint8_t>((c10 >> 8) & 0xFFu),
++                                                                   static_cast<uint8_t>((c01 >> 8) & 0xFFu), static_cast<uint8_t>((c11 >> 8) & 0xFFu), fx, fy);
++                                    const uint8_t lb = lerpChannel(static_cast<uint8_t>((c00 >> 16) & 0xFFu), static_cast<uint8_t>((c10 >> 16) & 0xFFu),
++                                                                   static_cast<uint8_t>((c01 >> 16) & 0xFFu), static_cast<uint8_t>((c11 >> 16) & 0xFFu), fx, fy);
++                                    const uint8_t la = lerpChannel(static_cast<uint8_t>((c00 >> 24) & 0xFFu), static_cast<uint8_t>((c10 >> 24) & 0xFFu),
++                                                                   static_cast<uint8_t>((c01 >> 24) & 0xFFu), static_cast<uint8_t>((c11 >> 24) & 0xFFu), fx, fy);
++                                    texel = static_cast<uint32_t>(lr) | (static_cast<uint32_t>(lg) << 8) |
++                                            (static_cast<uint32_t>(lb) << 16) | (static_cast<uint32_t>(la) << 24);
++                                }
++                            }
++                        }
++                        else if (!sampler.linear)
++                        {
++                            switchPage(spriteTexPageBase(tpsm, tbp0, tbw, col.c0, row.c0));
++                            texel = SampleTexel(sampler, col.c0, row.c0);
++                        }
++                        else
++                        {
++                            const uint32_t p00 = spriteTexPageBase(tpsm, tbp0, tbw, col.c0, row.c0);
++                            const uint32_t p10 = spriteTexPageBase(tpsm, tbp0, tbw, col.c1, row.c0);
++                            const uint32_t p01 = spriteTexPageBase(tpsm, tbp0, tbw, col.c0, row.c1);
++                            const uint32_t p11 = spriteTexPageBase(tpsm, tbp0, tbw, col.c1, row.c1);
++                            if (p00 == p10 && p00 == p01 && p00 == p11)
++                            {
++                                switchPage(p00);
++                                texel = SampleTextureAxes(sampler, col, row);
++                            }
++                            else
++                            {
++                                uint32_t quad[4];
++                                switchPage(p00);
++                                quad[0] = sampler.fetch(*sampler.cache, m_vram, sampler.tbp0, sampler.tbw,
++                                                        static_cast<u32>(col.c0), static_cast<u32>(row.c0));
++                                switchPage(p10);
++                                quad[1] = sampler.fetch(*sampler.cache, m_vram, sampler.tbp0, sampler.tbw,
++                                                        static_cast<u32>(col.c1), static_cast<u32>(row.c0));
++                                switchPage(p01);
++                                quad[2] = sampler.fetch(*sampler.cache, m_vram, sampler.tbp0, sampler.tbw,
++                                                        static_cast<u32>(col.c0), static_cast<u32>(row.c1));
++                                switchPage(p11);
++                                quad[3] = sampler.fetch(*sampler.cache, m_vram, sampler.tbp0, sampler.tbw,
++                                                        static_cast<u32>(col.c1), static_cast<u32>(row.c1));
++                                const uint32_t c00 = ConvertTexel(sampler, quad[0]);
++                                const uint32_t c10 = ConvertTexel(sampler, quad[1]);
++                                const uint32_t c01 = ConvertTexel(sampler, quad[2]);
++                                const uint32_t c11 = ConvertTexel(sampler, quad[3]);
++                                const float fx = col.frac;
++                                if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
++                                {
++                                    texel = lerpTexels(c00, c10, c01, c11, fx, fy);
++                                }
++                                else
++                                {
++                                    const uint8_t lr = lerpChannel(static_cast<uint8_t>(c00 & 0xFFu), static_cast<uint8_t>(c10 & 0xFFu),
++                                                                   static_cast<uint8_t>(c01 & 0xFFu), static_cast<uint8_t>(c11 & 0xFFu), fx, fy);
++                                    const uint8_t lg = lerpChannel(static_cast<uint8_t>((c00 >> 8) & 0xFFu), static_cast<uint8_t>((c10 >> 8) & 0xFFu),
++                                                                   static_cast<uint8_t>((c01 >> 8) & 0xFFu), static_cast<uint8_t>((c11 >> 8) & 0xFFu), fx, fy);
++                                    const uint8_t lb = lerpChannel(static_cast<uint8_t>((c00 >> 16) & 0xFFu), static_cast<uint8_t>((c10 >> 16) & 0xFFu),
++                                                                   static_cast<uint8_t>((c01 >> 16) & 0xFFu), static_cast<uint8_t>((c11 >> 16) & 0xFFu), fx, fy);
++                                    const uint8_t la = lerpChannel(static_cast<uint8_t>((c00 >> 24) & 0xFFu), static_cast<uint8_t>((c10 >> 24) & 0xFFu),
++                                                                   static_cast<uint8_t>((c01 >> 24) & 0xFFu), static_cast<uint8_t>((c11 >> 24) & 0xFFu), fx, fy);
++                                    texel = static_cast<uint32_t>(lr) | (static_cast<uint32_t>(lg) << 8) |
++                                            (static_cast<uint32_t>(lb) << 16) | (static_cast<uint32_t>(la) << 24);
++                                }
++                            }
++                        }
++
++                        const TextureCombineResult color = combineTexture(
++                            tex, r, g, b, a,
++                            static_cast<uint8_t>(texel & 0xFFu),
++                            static_cast<uint8_t>((texel >> 8) & 0xFFu),
++                            static_cast<uint8_t>((texel >> 16) & 0xFFu),
++                            static_cast<uint8_t>((texel >> 24) & 0xFFu));
++
++                        uint32_t fOff = 0u;
++                        if constexpr (kFrame != kAnyTarget)
++                            fOff = GSMem::TargetOffset<static_cast<GSMem::PixelStorageMode>(kFrame)>(pipe.fbp, pipe.fbw, static_cast<u32>(x), static_cast<u32>(y));
++                        else
++                            fOff = pipe.frameOffset(pipe.fbp, pipe.fbw, static_cast<u32>(x), static_cast<u32>(y));
++                        const bool deferFrame = (fOff & ~(GSMem::TexturePageCache::kPageSize - 1u)) == activePage;
++
++                        uint32_t dOff = 0u;
++                        if (deferWritesDepth)
++                        {
++                            if constexpr (kDepth != kAnyTarget)
++                                dOff = GSMem::TargetOffset<static_cast<GSMem::PixelStorageMode>(kDepth)>(pipe.zbp, pipe.fbw, static_cast<u32>(x), static_cast<u32>(y));
++                            else
++                                dOff = pipe.depthOffset(pipe.zbp, pipe.fbw, static_cast<u32>(x), static_cast<u32>(y));
++                        }
++                        const bool deferDepth = deferWritesDepth && ((dOff & ~(GSMem::TexturePageCache::kPageSize - 1u)) == activePage);
++
++                        if (!deferFrame && !deferDepth)
++                        {
++                            writtenPixels += WritePixelFor<kFrame, kDepth>(pipe, x, y, z1, color.r, color.g, color.b, color.a, v1.fog) ? 1u : 0u;
++                        }
++                        else
++                        {
++                            uint32_t savedFrame = 0u, savedDepth = 0u;
++                            if (deferFrame)
++                                std::memcpy(&savedFrame, m_vram + fOff, frameBytes);
++                            if (deferDepth)
++                                std::memcpy(&savedDepth, m_vram + dOff, depthBytes);
++                            if (WritePixelFor<kFrame, kDepth>(pipe, x, y, z1, color.r, color.g, color.b, color.a, v1.fog))
++                            {
++                                ++writtenPixels;
++                                if (deferFrame)
++                                {
++                                    uint32_t newVal = 0u;
++                                    std::memcpy(&newVal, m_vram + fOff, frameBytes);
++                                    if (newVal != savedFrame)
++                                    {
++                                        std::memcpy(m_vram + fOff, &savedFrame, frameBytes);
++                                        deferred.push_back({fOff, newVal, frameBytes});
++                                    }
++                                }
++                                if (deferDepth)
++                                {
++                                    uint32_t newVal = 0u;
++                                    std::memcpy(&newVal, m_vram + dOff, depthBytes);
++                                    if (newVal != savedDepth)
++                                    {
++                                        std::memcpy(m_vram + dOff, &savedDepth, depthBytes);
++                                        deferred.push_back({dOff, newVal, depthBytes});
++                                    }
++                                }
++                            }
++                        }
++                        ++x;
++                    }
++                }
++            };
++            dispatchTargetFormats(pipe.fpsm, pipe.zpsm, runDeferred);
++
++            if (activePage != UINT32_MAX && tl_spriteDeferredSelf.outCache)
++            {
++                if (deferred.empty())
++                {
++                    tl_spriteDeferredSelf.outCache->SetLivePage(activePage);
++                }
++                else
++                {
++                    tl_spriteDeferredSelf.outCache->SetCopy(m_vram + activePage, activePage);
++                    flushDeferred();
++                }
++            }
++            if (raster.stats)
++            {
++                const uint64_t box = static_cast<uint64_t>(raster.lastRow(drawY1) - raster.firstRow(drawY0) + 1) *
++                                     static_cast<uint64_t>(drawX1 - drawX0 + 1);
++                raster.stats->boxPixels += box;
++                raster.stats->insidePixels += box;
++                raster.stats->writtenPixels += writtenPixels;
++                raster.stats->texSamples += box;
++            }
++            return;
++        }
+         for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
+         {
+             float ty = (static_cast<float>(y - unclippedY0) + 0.5f) / spriteH;
+@@ -4479,6 +5291,16 @@
+ 
+             if (raster.batched)
+             {
++                const bool fastSnapCT32 = (tl_spriteTexVramOverride != nullptr && sampler.psm == GS_PSM_CT32 &&
++                                           (sampler.tbp0 % 32u) == 0u && !sampler.clut && !state.texa.aem);
++                const uint32_t snapBasePage = sampler.tbp0 / 32u;
++                const uint32_t snapTbw = std::max<uint32_t>(sampler.tbw, 1u);
++                const uint32_t snapR0 = (static_cast<uint32_t>(row.c0) >> 5u) * snapTbw;
++                const uint32_t snapR1 = (static_cast<uint32_t>(row.c1) >> 5u) * snapTbw;
++                const auto &snapTbl0 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c0) & 31u];
++                const auto &snapTbl1 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c1) & 31u];
++                const float snapFy = row.frac;
++
+                 // As for batched triangles: a chunk is sampled, then written as one span.
+                 auto writeRow = [&](auto frameFormat, auto depthFormat)
+                 {
+@@ -4489,12 +5311,48 @@
+                     {
+                         const int count = std::min(SpanPixels::kMax, drawX1 - chunkX + 1);
+                         uint32_t texels[SpanPixels::kMax];
+-                        for (int i = 0; i < count; ++i)
++                        if (fastSnapCT32)
+                         {
+-                            const int x = chunkX + i;
+-                            raster.beginSample(y, x);
+-                            texels[i] = SampleTextureAxes(sampler, columns[static_cast<size_t>(x - drawX0)], row);
+-                            raster.sampled(y, x);
++                            const uint8_t *snapVram = tl_spriteTexVramOverride;
++                            for (int i = 0; i < count; ++i)
++                            {
++                                const TextureAxis &col = columns[static_cast<size_t>(chunkX + i - drawX0)];
++                                if (!sampler.linear)
++                                {
++                                    const uint32_t u0 = static_cast<uint32_t>(col.c0);
++                                    const uint32_t p00 = ((snapBasePage + snapR0 + (u0 >> 6u)) & 511u) << 13u;
++                                    std::memcpy(&texels[i], snapVram + p00 + (static_cast<uint32_t>(snapTbl0[u0 & 63u]) << 2u), 4u);
++                                }
++                                else
++                                {
++                                    const uint32_t u0 = static_cast<uint32_t>(col.c0);
++                                    const uint32_t u1 = static_cast<uint32_t>(col.c1);
++                                    const uint32_t p00 = ((snapBasePage + snapR0 + (u0 >> 6u)) & 511u) << 13u;
++                                    const uint32_t p10 = ((snapBasePage + snapR0 + (u1 >> 6u)) & 511u) << 13u;
++                                    const uint32_t p01 = ((snapBasePage + snapR1 + (u0 >> 6u)) & 511u) << 13u;
++                                    const uint32_t p11 = ((snapBasePage + snapR1 + (u1 >> 6u)) & 511u) << 13u;
++                                    uint32_t c00, c10, c01, c11;
++                                    std::memcpy(&c00, snapVram + p00 + (static_cast<uint32_t>(snapTbl0[u0 & 63u]) << 2u), 4u);
++                                    std::memcpy(&c10, snapVram + p10 + (static_cast<uint32_t>(snapTbl0[u1 & 63u]) << 2u), 4u);
++                                    std::memcpy(&c01, snapVram + p01 + (static_cast<uint32_t>(snapTbl1[u0 & 63u]) << 2u), 4u);
++                                    std::memcpy(&c11, snapVram + p11 + (static_cast<uint32_t>(snapTbl1[u1 & 63u]) << 2u), 4u);
++                                    const float fx = col.frac;
++                                    if (fx >= 0.0f && fx <= 1.0f && snapFy >= 0.0f && snapFy <= 1.0f)
++                                        texels[i] = lerpTexels(c00, c10, c01, c11, fx, snapFy);
++                                    else
++                                        texels[i] = SampleTextureAxes(sampler, col, row);
++                                }
++                            }
++                        }
++                        else
++                        {
++                            for (int i = 0; i < count; ++i)
++                            {
++                                const int x = chunkX + i;
++                                raster.beginSample(y, x);
++                                texels[i] = SampleTextureAxes(sampler, columns[static_cast<size_t>(x - drawX0)], row);
++                                raster.sampled(y, x);
++                            }
+                         }
+                         span.count = count;
+                         for (int i = 0; i < count; ++i)
