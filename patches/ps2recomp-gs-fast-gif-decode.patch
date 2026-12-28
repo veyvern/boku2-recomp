@@ -1,0 +1,1050 @@
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -24,6 +24,205 @@
+             return v && v[0] == '1' && v[1] == '\0';
+         }();
+         return enabled;
++    }
++
++    bool fastGifDecodeEnabled()
++    {
++        static const bool enabled = []()
++        {
++            const char *v = std::getenv("PS2X_FAST_GIF_DECODE");
++            return v && v[0] == '1' && v[1] == '\0';
++        }();
++        return enabled;
++    }
++
++    static inline float bitsToF32(uint32_t bits)
++    {
++        float v;
++        std::memcpy(&v, &bits, 4);
++        return v;
++    }
++
++    static inline int primVertexNeeded(GSPrimType type)
++    {
++        switch (type)
++        {
++        case GS_PRIM_POINT:
++            return 1;
++        case GS_PRIM_LINE:
++        case GS_PRIM_LINESTRIP:
++        case GS_PRIM_SPRITE:
++            return 2;
++        case GS_PRIM_TRIANGLE:
++        case GS_PRIM_TRISTRIP:
++        case GS_PRIM_TRIFAN:
++            return 3;
++        default:
++            return 0;
++        }
++    }
++
++    static inline bool isPureVertexRegs(uint64_t tagHi, uint32_t nreg)
++    {
++        constexpr uint32_t kPureVertexMask =
++            (1u << 0x1u) | (1u << 0x2u) | (1u << 0x3u) |
++            (1u << 0x4u) | (1u << 0x5u) | (1u << 0xAu) |
++            (1u << 0xCu) | (1u << 0xDu) | (1u << 0xFu);
++        uint64_t r = tagHi;
++        for (uint32_t i = 0; i < nreg; ++i)
++        {
++            if (((kPureVertexMask >> (r & 0xFu)) & 1u) == 0u)
++                return false;
++            r >>= 4u;
++        }
++        return true;
++    }
++
++    template <GSPrimType Prim, typename OnPreferredFn>
++    static inline void fastKickPrim(GSPrimitiveBatch &batch,
++                                    int &vtxCount,
++                                    int &vtxIndex,
++                                    bool drawing,
++                                    bool &checkPreferredDisplay,
++                                    GSRasterBackend *backend,
++                                    OnPreferredFn &&onPreferred)
++    {
++        ++vtxIndex;
++        if constexpr (Prim == GS_PRIM_TRISTRIP)
++        {
++            if (++vtxCount < 3)
++                return;
++            if (drawing)
++            {
++                if (checkPreferredDisplay)
++                {
++                    onPreferred(batch);
++                    checkPreferredDisplay = false;
++                }
++                backend->Submit(batch);
++            }
++            batch.vertices[0] = batch.vertices[1];
++            batch.vertices[1] = batch.vertices[2];
++            vtxCount = 2;
++        }
++        else if constexpr (Prim == GS_PRIM_TRIANGLE)
++        {
++            if (++vtxCount < 3)
++                return;
++            if (drawing)
++            {
++                if (checkPreferredDisplay)
++                {
++                    onPreferred(batch);
++                    checkPreferredDisplay = false;
++                }
++                backend->Submit(batch);
++            }
++            vtxCount = 0;
++        }
++        else if constexpr (Prim == GS_PRIM_TRIFAN)
++        {
++            if (++vtxCount < 3)
++                return;
++            if (drawing)
++            {
++                if (checkPreferredDisplay)
++                {
++                    onPreferred(batch);
++                    checkPreferredDisplay = false;
++                }
++                backend->Submit(batch);
++            }
++            batch.vertices[1] = batch.vertices[2];
++            vtxCount = 2;
++        }
++        else if constexpr (Prim == GS_PRIM_SPRITE)
++        {
++            if (++vtxCount < 2)
++                return;
++            if (drawing)
++            {
++                onPreferred(batch);
++                backend->Submit(batch);
++            }
++            vtxCount = 0;
++        }
++        else if constexpr (Prim == GS_PRIM_LINE)
++        {
++            if (++vtxCount < 2)
++                return;
++            if (drawing)
++            {
++                if (checkPreferredDisplay)
++                {
++                    onPreferred(batch);
++                    checkPreferredDisplay = false;
++                }
++                backend->Submit(batch);
++            }
++            vtxCount = 0;
++        }
++        else if constexpr (Prim == GS_PRIM_LINESTRIP)
++        {
++            if (++vtxCount < 2)
++                return;
++            if (drawing)
++            {
++                if (checkPreferredDisplay)
++                {
++                    onPreferred(batch);
++                    checkPreferredDisplay = false;
++                }
++                backend->Submit(batch);
++            }
++            batch.vertices[0] = batch.vertices[1];
++            vtxCount = 1;
++        }
++        else if constexpr (Prim == GS_PRIM_POINT)
++        {
++            ++vtxCount;
++            if (drawing)
++            {
++                if (checkPreferredDisplay)
++                {
++                    onPreferred(batch);
++                    checkPreferredDisplay = false;
++                }
++                backend->Submit(batch);
++            }
++            vtxCount = 0;
++        }
++    }
++
++    template <typename BodyFn>
++    static inline void dispatchPrimType(GSPrimType type, BodyFn &&body)
++    {
++        switch (type)
++        {
++        case GS_PRIM_TRISTRIP:
++            body(std::integral_constant<GSPrimType, GS_PRIM_TRISTRIP>{});
++            break;
++        case GS_PRIM_TRIANGLE:
++            body(std::integral_constant<GSPrimType, GS_PRIM_TRIANGLE>{});
++            break;
++        case GS_PRIM_SPRITE:
++            body(std::integral_constant<GSPrimType, GS_PRIM_SPRITE>{});
++            break;
++        case GS_PRIM_TRIFAN:
++            body(std::integral_constant<GSPrimType, GS_PRIM_TRIFAN>{});
++            break;
++        case GS_PRIM_LINE:
++            body(std::integral_constant<GSPrimType, GS_PRIM_LINE>{});
++            break;
++        case GS_PRIM_LINESTRIP:
++            body(std::integral_constant<GSPrimType, GS_PRIM_LINESTRIP>{});
++            break;
++        case GS_PRIM_POINT:
++            body(std::integral_constant<GSPrimType, GS_PRIM_POINT>{});
++            break;
++        default:
++            break;
++        }
+     }
+ 
+     struct FastPath1PacketScope
+@@ -674,13 +873,14 @@
+         return;
+ 
+     const bool fastPath1 = fastPath1Enabled();
++    const bool fastGifDecode = fastGifDecodeEnabled();
+     FastPath1PacketScope fastScope(fastPath1 ? m_backend.get() : nullptr);
+ 
+     if (tryProcessNativeImageUploadPacket(data, sizeBytes))
+         return;
+ 
+     PS2_IF_AGRESSIVE_LOGS({
+-        if (!fastPath1 || s_debugGifPacketCount.load(std::memory_order_relaxed) < 48u)
++        if (!fastGifDecode && (!fastPath1 || s_debugGifPacketCount.load(std::memory_order_relaxed) < 48u))
+         {
+             const uint32_t packetIndex = s_debugGifPacketCount.fetch_add(1, std::memory_order_relaxed);
+             if (packetIndex < 48u)
+@@ -718,20 +918,490 @@
+         if (nreg == 0)
+             nreg = 16;
+ 
+-        recordGifTagDebugEventUnlocked(sizeBytes, nloop, flg, nreg);
++        if (!m_debugHistoryPaused)
++            recordGifTagDebugEventUnlocked(sizeBytes, nloop, flg, nreg);
+ 
+         bool pre = ((tagLo >> 46) & 1) != 0;
+         if (pre)
+         {
+-            writeRegisterUnlocked(GS_REG_PRIM, (tagLo >> 47) & 0x7FF);
+-        }
+-
+-        uint8_t regs[16];
+-        for (uint32_t i = 0; i < nreg; ++i)
+-            regs[i] = static_cast<uint8_t>((tagHi >> (i * 4)) & 0xF);
++            if (fastGifDecode && m_debugHistoryPaused)
++            {
++                m_primRegister = decodePrimRegister((tagLo >> 47) & 0x7FFu);
++                if (m_prmodecont)
++                    m_prim = m_primRegister;
++                else
++                    m_prim.type = m_primRegister.type;
++                m_vtxCount = 0;
++                m_vtxIndex = 0;
++            }
++            else
++            {
++                writeRegisterUnlocked(GS_REG_PRIM, (tagLo >> 47) & 0x7FF);
++            }
++        }
+ 
+         if (flg == GIF_FMT_PACKED)
+         {
++            if (fastGifDecode && m_debugHistoryPaused && nloop > 0u)
++            {
++                const uint64_t payloadBytes64 =
++                    static_cast<uint64_t>(nloop) * static_cast<uint64_t>(nreg) * 16ull;
++                if (payloadBytes64 <= static_cast<uint64_t>(sizeBytes - offset))
++                {
++                    const uint64_t regsMask = (nreg == 16u) ? ~0ull : ((1ull << (nreg * 4u)) - 1ull);
++                    const uint64_t regsPattern = tagHi & regsMask;
++                    const uint8_t *p = data + offset;
++
++                    // Fast A+D register-write loop
++                    if (nreg == 1u && regsPattern == 0x0Eull)
++                    {
++                        for (uint32_t loop = 0u; loop < nloop; ++loop, p += 16)
++                        {
++                            const uint64_t lo = loadLE64(p);
++                            const uint64_t hi = loadLE64(p + 8);
++                            writeRegisterUnlocked(static_cast<uint8_t>(hi & 0xFFu), lo);
++                        }
++                        offset += static_cast<uint32_t>(payloadBytes64);
++                        continue;
++                    }
++
++                    // Fast pure-vertex-stream geometry loop: hoist GSDrawState once per GIFtag
++                    const int needed = primVertexNeeded(m_prim.type);
++                    if (needed > 0 && m_vtxCount < needed && isPureVertexRegs(tagHi, nreg))
++                    {
++                        GSPrimitiveBatch batch{};
++                        batch.vertexCount = static_cast<uint8_t>(needed);
++                        for (int i = 0; i < m_vtxCount; ++i)
++                            batch.vertices[static_cast<size_t>(i)] = m_vtxQueue[i];
++                        batch.state.context = m_ctx[m_prim.ctxt ? 1 : 0];
++                        batch.state.prim = m_prim;
++                        batch.state.texa = m_texa;
++                        batch.state.texclut = m_texclut;
++                        batch.state.pabe = m_pabe;
++                        batch.state.scanmsk = m_scanmsk;
++                        batch.state.dimx = m_dimx;
++                        batch.state.dthe = m_dthe;
++                        batch.state.colclamp = m_colclamp;
++                        batch.state.fogR = m_fogR;
++                        batch.state.fogG = m_fogG;
++                        batch.state.fogB = m_fogB;
++                        batch.state.textureWidth =
++                            static_cast<uint16_t>(1u << std::min<uint32_t>(batch.state.context.tex0.tw, 10u));
++                        batch.state.textureHeight =
++                            static_cast<uint16_t>(1u << std::min<uint32_t>(batch.state.context.tex0.th, 10u));
++                        const uint64_t tex1 = batch.state.context.tex1;
++                        const uint8_t mmag = static_cast<uint8_t>((tex1 >> 5u) & 0x1u);
++                        const uint8_t mmin = static_cast<uint8_t>((tex1 >> 6u) & 0x7u);
++                        batch.state.linearFilter = mmag != 0u || mmin == 1u || (mmin & 0x4u) != 0u;
++
++                        uint8_t curR = m_curR;
++                        uint8_t curG = m_curG;
++                        uint8_t curB = m_curB;
++                        uint8_t curA = m_curA;
++                        float curS = m_curS;
++                        float curT = m_curT;
++                        float curQ = m_curQ;
++                        uint16_t curU = m_curU;
++                        uint16_t curV = m_curV;
++                        uint8_t curFog = m_curFog;
++                        int vtxCount = m_vtxCount;
++                        int vtxIndex = m_vtxIndex;
++                        bool checkPreferred =
++                            m_hasPreferredDisplaySource &&
++                            batch.state.context.frame.fbp == m_preferredDisplayDestFbp;
++                        GSRasterBackend *backend = m_backend.get();
++                        auto onPreferred = [this](const GSPrimitiveBatch &b)
++                        {
++                            updatePreferredDisplaySourceForDraw(b);
++                        };
++
++                        dispatchPrimType(m_prim.type, [&](auto primTag)
++                        {
++                            constexpr GSPrimType kPrim = decltype(primTag)::value;
++                            if (nreg == 3u && regsPattern == 0x412ull) // ST + RGBAQ + XYZF2
++                            {
++                                for (uint32_t loop = 0u; loop < nloop; ++loop, p += 48)
++                                {
++                                    const uint64_t stLo = loadLE64(p);
++                                    const uint64_t stHi = loadLE64(p + 8);
++                                    curS = bitsToF32(static_cast<uint32_t>(stLo));
++                                    curT = bitsToF32(static_cast<uint32_t>(stLo >> 32));
++                                    curQ = bitsToF32(static_cast<uint32_t>(stHi));
++                                    if (curQ == 0.0f)
++                                        curQ = 1.0f;
++
++                                    const uint64_t cLo = loadLE64(p + 16);
++                                    const uint64_t cHi = loadLE64(p + 24);
++                                    curR = static_cast<uint8_t>(cLo & 0xFFu);
++                                    curG = static_cast<uint8_t>((cLo >> 32) & 0xFFu);
++                                    curB = static_cast<uint8_t>(cHi & 0xFFu);
++                                    curA = static_cast<uint8_t>((cHi >> 32) & 0xFFu);
++
++                                    const uint64_t xLo = loadLE64(p + 32);
++                                    const uint64_t xHi = loadLE64(p + 40);
++                                    GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                    vtx.x = static_cast<float>(static_cast<uint16_t>(xLo & 0xFFFFu)) * 0.0625f;
++                                    vtx.y = static_cast<float>(static_cast<uint16_t>((xLo >> 32) & 0xFFFFu)) * 0.0625f;
++                                    vtx.z = static_cast<float>(static_cast<uint32_t>((xHi >> 4) & 0xFFFFFFu));
++                                    vtx.r = curR;
++                                    vtx.g = curG;
++                                    vtx.b = curB;
++                                    vtx.a = curA;
++                                    vtx.q = curQ;
++                                    vtx.s = curS;
++                                    vtx.t = curT;
++                                    vtx.u = curU;
++                                    vtx.v = curV;
++                                    vtx.fog = static_cast<uint8_t>((xHi >> 36) & 0xFFu);
++                                    fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
++                                                        ((xHi >> 47) & 1u) == 0u,
++                                                        checkPreferred, backend, onPreferred);
++                                }
++                            }
++                            else if (nreg == 3u && regsPattern == 0x512ull) // ST + RGBAQ + XYZ2
++                            {
++                                for (uint32_t loop = 0u; loop < nloop; ++loop, p += 48)
++                                {
++                                    const uint64_t stLo = loadLE64(p);
++                                    const uint64_t stHi = loadLE64(p + 8);
++                                    curS = bitsToF32(static_cast<uint32_t>(stLo));
++                                    curT = bitsToF32(static_cast<uint32_t>(stLo >> 32));
++                                    curQ = bitsToF32(static_cast<uint32_t>(stHi));
++                                    if (curQ == 0.0f)
++                                        curQ = 1.0f;
++
++                                    const uint64_t cLo = loadLE64(p + 16);
++                                    const uint64_t cHi = loadLE64(p + 24);
++                                    curR = static_cast<uint8_t>(cLo & 0xFFu);
++                                    curG = static_cast<uint8_t>((cLo >> 32) & 0xFFu);
++                                    curB = static_cast<uint8_t>(cHi & 0xFFu);
++                                    curA = static_cast<uint8_t>((cHi >> 32) & 0xFFu);
++
++                                    const uint64_t xLo = loadLE64(p + 32);
++                                    const uint64_t xHi = loadLE64(p + 40);
++                                    GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                    vtx.x = static_cast<float>(static_cast<uint16_t>(xLo & 0xFFFFu)) * 0.0625f;
++                                    vtx.y = static_cast<float>(static_cast<uint16_t>((xLo >> 32) & 0xFFFFu)) * 0.0625f;
++                                    vtx.z = static_cast<float>(static_cast<uint32_t>(xHi & 0xFFFFFFFFu));
++                                    vtx.r = curR;
++                                    vtx.g = curG;
++                                    vtx.b = curB;
++                                    vtx.a = curA;
++                                    vtx.q = curQ;
++                                    vtx.s = curS;
++                                    vtx.t = curT;
++                                    vtx.u = curU;
++                                    vtx.v = curV;
++                                    vtx.fog = curFog;
++                                    fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
++                                                        ((xHi >> 47) & 1u) == 0u,
++                                                        checkPreferred, backend, onPreferred);
++                                }
++                            }
++                            else if (nreg == 3u && regsPattern == 0x413ull) // UV + RGBAQ + XYZF2
++                            {
++                                for (uint32_t loop = 0u; loop < nloop; ++loop, p += 48)
++                                {
++                                    const uint64_t uvLo = loadLE64(p);
++                                    curU = static_cast<uint16_t>(uvLo & 0x3FFFu);
++                                    curV = static_cast<uint16_t>((uvLo >> 32) & 0x3FFFu);
++
++                                    const uint64_t cLo = loadLE64(p + 16);
++                                    const uint64_t cHi = loadLE64(p + 24);
++                                    curR = static_cast<uint8_t>(cLo & 0xFFu);
++                                    curG = static_cast<uint8_t>((cLo >> 32) & 0xFFu);
++                                    curB = static_cast<uint8_t>(cHi & 0xFFu);
++                                    curA = static_cast<uint8_t>((cHi >> 32) & 0xFFu);
++
++                                    const uint64_t xLo = loadLE64(p + 32);
++                                    const uint64_t xHi = loadLE64(p + 40);
++                                    GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                    vtx.x = static_cast<float>(static_cast<uint16_t>(xLo & 0xFFFFu)) * 0.0625f;
++                                    vtx.y = static_cast<float>(static_cast<uint16_t>((xLo >> 32) & 0xFFFFu)) * 0.0625f;
++                                    vtx.z = static_cast<float>(static_cast<uint32_t>((xHi >> 4) & 0xFFFFFFu));
++                                    vtx.r = curR;
++                                    vtx.g = curG;
++                                    vtx.b = curB;
++                                    vtx.a = curA;
++                                    vtx.q = curQ;
++                                    vtx.s = curS;
++                                    vtx.t = curT;
++                                    vtx.u = curU;
++                                    vtx.v = curV;
++                                    vtx.fog = static_cast<uint8_t>((xHi >> 36) & 0xFFu);
++                                    fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
++                                                        ((xHi >> 47) & 1u) == 0u,
++                                                        checkPreferred, backend, onPreferred);
++                                }
++                            }
++                            else if (nreg == 3u && regsPattern == 0x513ull) // UV + RGBAQ + XYZ2
++                            {
++                                for (uint32_t loop = 0u; loop < nloop; ++loop, p += 48)
++                                {
++                                    const uint64_t uvLo = loadLE64(p);
++                                    curU = static_cast<uint16_t>(uvLo & 0x3FFFu);
++                                    curV = static_cast<uint16_t>((uvLo >> 32) & 0x3FFFu);
++
++                                    const uint64_t cLo = loadLE64(p + 16);
++                                    const uint64_t cHi = loadLE64(p + 24);
++                                    curR = static_cast<uint8_t>(cLo & 0xFFu);
++                                    curG = static_cast<uint8_t>((cLo >> 32) & 0xFFu);
++                                    curB = static_cast<uint8_t>(cHi & 0xFFu);
++                                    curA = static_cast<uint8_t>((cHi >> 32) & 0xFFu);
++
++                                    const uint64_t xLo = loadLE64(p + 32);
++                                    const uint64_t xHi = loadLE64(p + 40);
++                                    GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                    vtx.x = static_cast<float>(static_cast<uint16_t>(xLo & 0xFFFFu)) * 0.0625f;
++                                    vtx.y = static_cast<float>(static_cast<uint16_t>((xLo >> 32) & 0xFFFFu)) * 0.0625f;
++                                    vtx.z = static_cast<float>(static_cast<uint32_t>(xHi & 0xFFFFFFFFu));
++                                    vtx.r = curR;
++                                    vtx.g = curG;
++                                    vtx.b = curB;
++                                    vtx.a = curA;
++                                    vtx.q = curQ;
++                                    vtx.s = curS;
++                                    vtx.t = curT;
++                                    vtx.u = curU;
++                                    vtx.v = curV;
++                                    vtx.fog = curFog;
++                                    fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
++                                                        ((xHi >> 47) & 1u) == 0u,
++                                                        checkPreferred, backend, onPreferred);
++                                }
++                            }
++                            else if (nreg == 2u && regsPattern == 0x41ull) // RGBAQ + XYZF2
++                            {
++                                for (uint32_t loop = 0u; loop < nloop; ++loop, p += 32)
++                                {
++                                    const uint64_t cLo = loadLE64(p);
++                                    const uint64_t cHi = loadLE64(p + 8);
++                                    curR = static_cast<uint8_t>(cLo & 0xFFu);
++                                    curG = static_cast<uint8_t>((cLo >> 32) & 0xFFu);
++                                    curB = static_cast<uint8_t>(cHi & 0xFFu);
++                                    curA = static_cast<uint8_t>((cHi >> 32) & 0xFFu);
++
++                                    const uint64_t xLo = loadLE64(p + 16);
++                                    const uint64_t xHi = loadLE64(p + 24);
++                                    GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                    vtx.x = static_cast<float>(static_cast<uint16_t>(xLo & 0xFFFFu)) * 0.0625f;
++                                    vtx.y = static_cast<float>(static_cast<uint16_t>((xLo >> 32) & 0xFFFFu)) * 0.0625f;
++                                    vtx.z = static_cast<float>(static_cast<uint32_t>((xHi >> 4) & 0xFFFFFFu));
++                                    vtx.r = curR;
++                                    vtx.g = curG;
++                                    vtx.b = curB;
++                                    vtx.a = curA;
++                                    vtx.q = curQ;
++                                    vtx.s = curS;
++                                    vtx.t = curT;
++                                    vtx.u = curU;
++                                    vtx.v = curV;
++                                    vtx.fog = static_cast<uint8_t>((xHi >> 36) & 0xFFu);
++                                    fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
++                                                        ((xHi >> 47) & 1u) == 0u,
++                                                        checkPreferred, backend, onPreferred);
++                                }
++                            }
++                            else if (nreg == 2u && regsPattern == 0x51ull) // RGBAQ + XYZ2
++                            {
++                                for (uint32_t loop = 0u; loop < nloop; ++loop, p += 32)
++                                {
++                                    const uint64_t cLo = loadLE64(p);
++                                    const uint64_t cHi = loadLE64(p + 8);
++                                    curR = static_cast<uint8_t>(cLo & 0xFFu);
++                                    curG = static_cast<uint8_t>((cLo >> 32) & 0xFFu);
++                                    curB = static_cast<uint8_t>(cHi & 0xFFu);
++                                    curA = static_cast<uint8_t>((cHi >> 32) & 0xFFu);
++
++                                    const uint64_t xLo = loadLE64(p + 16);
++                                    const uint64_t xHi = loadLE64(p + 24);
++                                    GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                    vtx.x = static_cast<float>(static_cast<uint16_t>(xLo & 0xFFFFu)) * 0.0625f;
++                                    vtx.y = static_cast<float>(static_cast<uint16_t>((xLo >> 32) & 0xFFFFu)) * 0.0625f;
++                                    vtx.z = static_cast<float>(static_cast<uint32_t>(xHi & 0xFFFFFFFFu));
++                                    vtx.r = curR;
++                                    vtx.g = curG;
++                                    vtx.b = curB;
++                                    vtx.a = curA;
++                                    vtx.q = curQ;
++                                    vtx.s = curS;
++                                    vtx.t = curT;
++                                    vtx.u = curU;
++                                    vtx.v = curV;
++                                    vtx.fog = curFog;
++                                    fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
++                                                        ((xHi >> 47) & 1u) == 0u,
++                                                        checkPreferred, backend, onPreferred);
++                                }
++                            }
++                            else if (nreg == 2u && regsPattern == 0x53ull) // UV + XYZ2
++                            {
++                                for (uint32_t loop = 0u; loop < nloop; ++loop, p += 32)
++                                {
++                                    const uint64_t uvLo = loadLE64(p);
++                                    curU = static_cast<uint16_t>(uvLo & 0x3FFFu);
++                                    curV = static_cast<uint16_t>((uvLo >> 32) & 0x3FFFu);
++
++                                    const uint64_t xLo = loadLE64(p + 16);
++                                    const uint64_t xHi = loadLE64(p + 24);
++                                    GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                    vtx.x = static_cast<float>(static_cast<uint16_t>(xLo & 0xFFFFu)) * 0.0625f;
++                                    vtx.y = static_cast<float>(static_cast<uint16_t>((xLo >> 32) & 0xFFFFu)) * 0.0625f;
++                                    vtx.z = static_cast<float>(static_cast<uint32_t>(xHi & 0xFFFFFFFFu));
++                                    vtx.r = curR;
++                                    vtx.g = curG;
++                                    vtx.b = curB;
++                                    vtx.a = curA;
++                                    vtx.q = curQ;
++                                    vtx.s = curS;
++                                    vtx.t = curT;
++                                    vtx.u = curU;
++                                    vtx.v = curV;
++                                    vtx.fog = curFog;
++                                    fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
++                                                        ((xHi >> 47) & 1u) == 0u,
++                                                        checkPreferred, backend, onPreferred);
++                                }
++                            }
++                            else if (nreg == 2u && regsPattern == 0x43ull) // UV + XYZF2
++                            {
++                                for (uint32_t loop = 0u; loop < nloop; ++loop, p += 32)
++                                {
++                                    const uint64_t uvLo = loadLE64(p);
++                                    curU = static_cast<uint16_t>(uvLo & 0x3FFFu);
++                                    curV = static_cast<uint16_t>((uvLo >> 32) & 0x3FFFu);
++
++                                    const uint64_t xLo = loadLE64(p + 16);
++                                    const uint64_t xHi = loadLE64(p + 24);
++                                    GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                    vtx.x = static_cast<float>(static_cast<uint16_t>(xLo & 0xFFFFu)) * 0.0625f;
++                                    vtx.y = static_cast<float>(static_cast<uint16_t>((xLo >> 32) & 0xFFFFu)) * 0.0625f;
++                                    vtx.z = static_cast<float>(static_cast<uint32_t>((xHi >> 4) & 0xFFFFFFu));
++                                    vtx.r = curR;
++                                    vtx.g = curG;
++                                    vtx.b = curB;
++                                    vtx.a = curA;
++                                    vtx.q = curQ;
++                                    vtx.s = curS;
++                                    vtx.t = curT;
++                                    vtx.u = curU;
++                                    vtx.v = curV;
++                                    vtx.fog = static_cast<uint8_t>((xHi >> 36) & 0xFFu);
++                                    fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
++                                                        ((xHi >> 47) & 1u) == 0u,
++                                                        checkPreferred, backend, onPreferred);
++                                }
++                            }
++                            else
++                            {
++                                // General pure-vertex-stream PACKED loop (state hoisted once)
++                                uint8_t regs[16];
++                                for (uint32_t i = 0; i < nreg; ++i)
++                                    regs[i] = static_cast<uint8_t>((tagHi >> (i * 4u)) & 0xFu);
++                                for (uint32_t loop = 0u; loop < nloop; ++loop)
++                                {
++                                    for (uint32_t r = 0u; r < nreg; ++r, p += 16)
++                                    {
++                                        const uint64_t lo = loadLE64(p);
++                                        const uint64_t hi = loadLE64(p + 8);
++                                        switch (regs[r])
++                                        {
++                                        case 0x01:
++                                            curR = static_cast<uint8_t>(lo & 0xFFu);
++                                            curG = static_cast<uint8_t>((lo >> 32) & 0xFFu);
++                                            curB = static_cast<uint8_t>(hi & 0xFFu);
++                                            curA = static_cast<uint8_t>((hi >> 32) & 0xFFu);
++                                            break;
++                                        case 0x02:
++                                            curS = bitsToF32(static_cast<uint32_t>(lo));
++                                            curT = bitsToF32(static_cast<uint32_t>(lo >> 32));
++                                            curQ = bitsToF32(static_cast<uint32_t>(hi));
++                                            if (curQ == 0.0f)
++                                                curQ = 1.0f;
++                                            break;
++                                        case 0x03:
++                                            curU = static_cast<uint16_t>(lo & 0x3FFFu);
++                                            curV = static_cast<uint16_t>((lo >> 32) & 0x3FFFu);
++                                            break;
++                                        case 0x04:
++                                        case 0x0C:
++                                        {
++                                            GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                            vtx.x = static_cast<float>(static_cast<uint16_t>(lo & 0xFFFFu)) * 0.0625f;
++                                            vtx.y = static_cast<float>(static_cast<uint16_t>((lo >> 32) & 0xFFFFu)) * 0.0625f;
++                                            vtx.z = static_cast<float>(static_cast<uint32_t>((hi >> 4) & 0xFFFFFFu));
++                                            vtx.r = curR;
++                                            vtx.g = curG;
++                                            vtx.b = curB;
++                                            vtx.a = curA;
++                                            vtx.q = curQ;
++                                            vtx.s = curS;
++                                            vtx.t = curT;
++                                            vtx.u = curU;
++                                            vtx.v = curV;
++                                            vtx.fog = static_cast<uint8_t>((hi >> 36) & 0xFFu);
++                                            const bool drawing = (regs[r] == 0x04) && (((hi >> 47) & 1u) == 0u);
++                                            fastKickPrim<kPrim>(batch, vtxCount, vtxIndex, drawing,
++                                                                checkPreferred, backend, onPreferred);
++                                            break;
++                                        }
++                                        case 0x05:
++                                        case 0x0D:
++                                        {
++                                            GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                            vtx.x = static_cast<float>(static_cast<uint16_t>(lo & 0xFFFFu)) * 0.0625f;
++                                            vtx.y = static_cast<float>(static_cast<uint16_t>((lo >> 32) & 0xFFFFu)) * 0.0625f;
++                                            vtx.z = static_cast<float>(static_cast<uint32_t>(hi & 0xFFFFFFFFu));
++                                            vtx.r = curR;
++                                            vtx.g = curG;
++                                            vtx.b = curB;
++                                            vtx.a = curA;
++                                            vtx.q = curQ;
++                                            vtx.s = curS;
++                                            vtx.t = curT;
++                                            vtx.u = curU;
++                                            vtx.v = curV;
++                                            vtx.fog = curFog;
++                                            const bool drawing = (regs[r] == 0x05) && (((hi >> 47) & 1u) == 0u);
++                                            fastKickPrim<kPrim>(batch, vtxCount, vtxIndex, drawing,
++                                                                checkPreferred, backend, onPreferred);
++                                            break;
++                                        }
++                                        case 0x0A:
++                                            curFog = static_cast<uint8_t>((hi >> 36) & 0xFFu);
++                                            break;
++                                        default:
++                                            break;
++                                        }
++                                    }
++                                }
++                            }
++                        });
++
++                        m_curR = curR;
++                        m_curG = curG;
++                        m_curB = curB;
++                        m_curA = curA;
++                        m_curS = curS;
++                        m_curT = curT;
++                        m_curQ = curQ;
++                        m_curU = curU;
++                        m_curV = curV;
++                        m_curFog = curFog;
++                        m_vtxCount = vtxCount;
++                        m_vtxIndex = vtxIndex;
++                        for (int i = 0; i < vtxCount; ++i)
++                            m_vtxQueue[i] = batch.vertices[static_cast<size_t>(i)];
++                        offset += static_cast<uint32_t>(payloadBytes64);
++                        continue;
++                    }
++                }
++            }
++
++            uint8_t regs[16];
++            for (uint32_t i = 0; i < nreg; ++i)
++                regs[i] = static_cast<uint8_t>((tagHi >> (i * 4)) & 0xF);
++
+             for (uint32_t loop = 0; loop < nloop; ++loop)
+             {
+                 for (uint32_t r = 0; r < nreg; ++r)
+@@ -747,6 +1417,169 @@
+         }
+         else if (flg == GIF_FMT_REGLIST)
+         {
++            if (fastGifDecode && m_debugHistoryPaused && nloop > 0u)
++            {
++                const uint64_t payloadBytes64 =
++                    static_cast<uint64_t>(nloop) * static_cast<uint64_t>(nreg) * 8ull;
++                const int needed = primVertexNeeded(m_prim.type);
++                if (payloadBytes64 <= static_cast<uint64_t>(sizeBytes - offset) &&
++                    needed > 0 && m_vtxCount < needed && isPureVertexRegs(tagHi, nreg))
++                {
++                    GSPrimitiveBatch batch{};
++                    batch.vertexCount = static_cast<uint8_t>(needed);
++                    for (int i = 0; i < m_vtxCount; ++i)
++                        batch.vertices[static_cast<size_t>(i)] = m_vtxQueue[i];
++                    batch.state.context = m_ctx[m_prim.ctxt ? 1 : 0];
++                    batch.state.prim = m_prim;
++                    batch.state.texa = m_texa;
++                    batch.state.texclut = m_texclut;
++                    batch.state.pabe = m_pabe;
++                    batch.state.scanmsk = m_scanmsk;
++                    batch.state.dimx = m_dimx;
++                    batch.state.dthe = m_dthe;
++                    batch.state.colclamp = m_colclamp;
++                    batch.state.fogR = m_fogR;
++                    batch.state.fogG = m_fogG;
++                    batch.state.fogB = m_fogB;
++                    batch.state.textureWidth =
++                        static_cast<uint16_t>(1u << std::min<uint32_t>(batch.state.context.tex0.tw, 10u));
++                    batch.state.textureHeight =
++                        static_cast<uint16_t>(1u << std::min<uint32_t>(batch.state.context.tex0.th, 10u));
++                    const uint64_t tex1 = batch.state.context.tex1;
++                    const uint8_t mmag = static_cast<uint8_t>((tex1 >> 5u) & 0x1u);
++                    const uint8_t mmin = static_cast<uint8_t>((tex1 >> 6u) & 0x7u);
++                    batch.state.linearFilter = mmag != 0u || mmin == 1u || (mmin & 0x4u) != 0u;
++
++                    uint8_t curR = m_curR;
++                    uint8_t curG = m_curG;
++                    uint8_t curB = m_curB;
++                    uint8_t curA = m_curA;
++                    float curS = m_curS;
++                    float curT = m_curT;
++                    float curQ = m_curQ;
++                    uint16_t curU = m_curU;
++                    uint16_t curV = m_curV;
++                    uint8_t curFog = m_curFog;
++                    int vtxCount = m_vtxCount;
++                    int vtxIndex = m_vtxIndex;
++                    bool checkPreferred =
++                        m_hasPreferredDisplaySource &&
++                        batch.state.context.frame.fbp == m_preferredDisplayDestFbp;
++                    GSRasterBackend *backend = m_backend.get();
++                    auto onPreferred = [this](const GSPrimitiveBatch &b)
++                    {
++                        updatePreferredDisplaySourceForDraw(b);
++                    };
++
++                    uint8_t regs[16];
++                    for (uint32_t i = 0; i < nreg; ++i)
++                        regs[i] = static_cast<uint8_t>((tagHi >> (i * 4u)) & 0xFu);
++                    const uint8_t *p = data + offset;
++
++                    dispatchPrimType(m_prim.type, [&](auto primTag)
++                    {
++                        constexpr GSPrimType kPrim = decltype(primTag)::value;
++                        for (uint32_t loop = 0u; loop < nloop; ++loop)
++                        {
++                            for (uint32_t r = 0u; r < nreg; ++r, p += 8)
++                            {
++                                const uint64_t val = loadLE64(p);
++                                switch (regs[r])
++                                {
++                                case GS_REG_RGBAQ:
++                                    curR = static_cast<uint8_t>(val & 0xFFu);
++                                    curG = static_cast<uint8_t>((val >> 8) & 0xFFu);
++                                    curB = static_cast<uint8_t>((val >> 16) & 0xFFu);
++                                    curA = static_cast<uint8_t>((val >> 24) & 0xFFu);
++                                    curQ = bitsToF32(static_cast<uint32_t>(val >> 32));
++                                    if (curQ == 0.0f)
++                                        curQ = 1.0f;
++                                    break;
++                                case GS_REG_ST:
++                                    curS = bitsToF32(static_cast<uint32_t>(val));
++                                    curT = bitsToF32(static_cast<uint32_t>(val >> 32));
++                                    break;
++                                case GS_REG_UV:
++                                    curU = static_cast<uint16_t>(val & 0x3FFFu);
++                                    curV = static_cast<uint16_t>((val >> 16) & 0x3FFFu);
++                                    break;
++                                case GS_REG_XYZF2:
++                                case GS_REG_XYZF3:
++                                {
++                                    GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                    vtx.x = static_cast<float>(val & 0xFFFFu) * 0.0625f;
++                                    vtx.y = static_cast<float>((val >> 16) & 0xFFFFu) * 0.0625f;
++                                    vtx.z = static_cast<double>((val >> 32) & 0xFFFFFFu);
++                                    vtx.fog = static_cast<uint8_t>((val >> 56) & 0xFFu);
++                                    vtx.r = curR;
++                                    vtx.g = curG;
++                                    vtx.b = curB;
++                                    vtx.a = curA;
++                                    vtx.q = curQ;
++                                    vtx.s = curS;
++                                    vtx.t = curT;
++                                    vtx.u = curU;
++                                    vtx.v = curV;
++                                    fastKickPrim<kPrim>(batch, vtxCount, vtxIndex, regs[r] == GS_REG_XYZF2,
++                                                        checkPreferred, backend, onPreferred);
++                                    break;
++                                }
++                                case GS_REG_XYZ2:
++                                case GS_REG_XYZ3:
++                                {
++                                    GSVertex &vtx = batch.vertices[static_cast<size_t>(vtxCount)];
++                                    vtx.x = static_cast<float>(val & 0xFFFFu) * 0.0625f;
++                                    vtx.y = static_cast<float>((val >> 16) & 0xFFFFu) * 0.0625f;
++                                    vtx.z = static_cast<double>((val >> 32) & 0xFFFFFFFFu);
++                                    vtx.r = curR;
++                                    vtx.g = curG;
++                                    vtx.b = curB;
++                                    vtx.a = curA;
++                                    vtx.q = curQ;
++                                    vtx.s = curS;
++                                    vtx.t = curT;
++                                    vtx.u = curU;
++                                    vtx.v = curV;
++                                    vtx.fog = curFog;
++                                    fastKickPrim<kPrim>(batch, vtxCount, vtxIndex, regs[r] == GS_REG_XYZ2,
++                                                        checkPreferred, backend, onPreferred);
++                                    break;
++                                }
++                                case GS_REG_FOG:
++                                    curFog = static_cast<uint8_t>((val >> 56) & 0xFFu);
++                                    break;
++                                default:
++                                    break;
++                                }
++                            }
++                        }
++                    });
++
++                    m_curR = curR;
++                    m_curG = curG;
++                    m_curB = curB;
++                    m_curA = curA;
++                    m_curS = curS;
++                    m_curT = curT;
++                    m_curQ = curQ;
++                    m_curU = curU;
++                    m_curV = curV;
++                    m_curFog = curFog;
++                    m_vtxCount = vtxCount;
++                    m_vtxIndex = vtxIndex;
++                    for (int i = 0; i < vtxCount; ++i)
++                        m_vtxQueue[i] = batch.vertices[static_cast<size_t>(i)];
++                    offset += static_cast<uint32_t>(payloadBytes64);
++                    if ((nloop * nreg) & 1u)
++                        offset += 8u;
++                    continue;
++                }
++            }
++
++            uint8_t regs[16];
++            for (uint32_t i = 0; i < nreg; ++i)
++                regs[i] = static_cast<uint8_t>((tagHi >> (i * 4)) & 0xF);
++
+             for (uint32_t loop = 0; loop < nloop; ++loop)
+             {
+                 for (uint32_t r = 0; r < nreg; ++r)
+@@ -1109,76 +1942,79 @@
+ 
+ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+ {
+-    const bool interestingReg =
+-        regAddr == GS_REG_PRIM ||
+-        regAddr == GS_REG_RGBAQ ||
+-        regAddr == GS_REG_ST ||
+-        regAddr == GS_REG_UV ||
+-        regAddr == GS_REG_XYZ2 ||
+-        regAddr == GS_REG_XYZ3 ||
+-        regAddr == GS_REG_XYZF2 ||
+-        regAddr == GS_REG_XYZF3 ||
+-        regAddr == GS_REG_TEX0_1 ||
+-        regAddr == GS_REG_TEX0_2 ||
+-        regAddr == GS_REG_TEX2_1 ||
+-        regAddr == GS_REG_TEX2_2 ||
+-        regAddr == GS_REG_TEXCLUT ||
+-        regAddr == GS_REG_TEXA ||
+-        regAddr == GS_REG_XYOFFSET_1 ||
+-        regAddr == GS_REG_XYOFFSET_2 ||
+-        regAddr == GS_REG_SCISSOR_1 ||
+-        regAddr == GS_REG_SCISSOR_2 ||
+-        regAddr == GS_REG_FRAME_1 ||
+-        regAddr == GS_REG_FRAME_2 ||
+-        regAddr == GS_REG_ALPHA_1 ||
+-        regAddr == GS_REG_ALPHA_2 ||
+-        regAddr == GS_REG_TEST_1 ||
+-        regAddr == GS_REG_TEST_2 ||
+-        regAddr == GS_REG_BITBLTBUF ||
+-        regAddr == GS_REG_TRXPOS ||
+-        regAddr == GS_REG_TRXREG ||
+-        regAddr == GS_REG_TRXDIR;
+-
+-    PS2_IF_AGRESSIVE_LOGS({
+-        if (interestingReg && (!fastPath1Enabled() || s_debugGsRegisterCount.load(std::memory_order_relaxed) < 128u))
+-        {
+-            const uint32_t debugIndex = s_debugGsRegisterCount.fetch_add(1, std::memory_order_relaxed);
+-            if (debugIndex < 128u)
++    if (!fastGifDecodeEnabled())
++    {
++        const bool interestingReg =
++            regAddr == GS_REG_PRIM ||
++            regAddr == GS_REG_RGBAQ ||
++            regAddr == GS_REG_ST ||
++            regAddr == GS_REG_UV ||
++            regAddr == GS_REG_XYZ2 ||
++            regAddr == GS_REG_XYZ3 ||
++            regAddr == GS_REG_XYZF2 ||
++            regAddr == GS_REG_XYZF3 ||
++            regAddr == GS_REG_TEX0_1 ||
++            regAddr == GS_REG_TEX0_2 ||
++            regAddr == GS_REG_TEX2_1 ||
++            regAddr == GS_REG_TEX2_2 ||
++            regAddr == GS_REG_TEXCLUT ||
++            regAddr == GS_REG_TEXA ||
++            regAddr == GS_REG_XYOFFSET_1 ||
++            regAddr == GS_REG_XYOFFSET_2 ||
++            regAddr == GS_REG_SCISSOR_1 ||
++            regAddr == GS_REG_SCISSOR_2 ||
++            regAddr == GS_REG_FRAME_1 ||
++            regAddr == GS_REG_FRAME_2 ||
++            regAddr == GS_REG_ALPHA_1 ||
++            regAddr == GS_REG_ALPHA_2 ||
++            regAddr == GS_REG_TEST_1 ||
++            regAddr == GS_REG_TEST_2 ||
++            regAddr == GS_REG_BITBLTBUF ||
++            regAddr == GS_REG_TRXPOS ||
++            regAddr == GS_REG_TRXREG ||
++            regAddr == GS_REG_TRXDIR;
++
++        PS2_IF_AGRESSIVE_LOGS({
++            if (interestingReg && (!fastPath1Enabled() || s_debugGsRegisterCount.load(std::memory_order_relaxed) < 128u))
+             {
+-                RUNTIME_LOG("[gs:reg] idx=" << debugIndex
+-                                            << " reg=0x" << std::hex << static_cast<uint32_t>(regAddr)
+-                                            << " value=0x" << value
+-                                            << std::dec
+-                                            << std::endl);
++                const uint32_t debugIndex = s_debugGsRegisterCount.fetch_add(1, std::memory_order_relaxed);
++                if (debugIndex < 128u)
++                {
++                    RUNTIME_LOG("[gs:reg] idx=" << debugIndex
++                                                << " reg=0x" << std::hex << static_cast<uint32_t>(regAddr)
++                                                << " value=0x" << value
++                                                << std::dec
++                                                << std::endl);
++                }
+             }
+-        }
+-    });
+-
+-    const bool isCopyRelevantReg =
+-        regAddr == GS_REG_PRIM ||
+-        regAddr == GS_REG_TEX0_2 ||
+-        regAddr == GS_REG_TEX1_2 ||
+-        regAddr == GS_REG_ALPHA_2 ||
+-        regAddr == GS_REG_TEST_2 ||
+-        regAddr == GS_REG_PABE ||
+-        regAddr == GS_REG_FRAME_2 ||
+-        regAddr == GS_REG_XYOFFSET_2 ||
+-        regAddr == GS_REG_SCISSOR_2;
+-    PS2_IF_AGRESSIVE_LOGS({
+-        if (isCopyRelevantReg &&
+-            (!fastPath1Enabled() || s_debugCopyRegCount.load(std::memory_order_relaxed) < 64u) &&
+-            s_debugCopyRegCount.fetch_add(1u, std::memory_order_relaxed) < 64u)
+-        {
+-            RUNTIME_LOG("[gs:copy-reg] reg=0x"
+-                        << std::hex << static_cast<uint32_t>(regAddr)
+-                        << " value=0x" << value
+-                        << std::dec
+-                        << " primCtxt=" << static_cast<uint32_t>(m_prim.ctxt)
+-                        << " ctx0fbp=" << m_ctx[0].frame.fbp
+-                        << " ctx1fbp=" << m_ctx[1].frame.fbp
+-                        << std::endl);
+-        }
+-    });
++        });
++
++        const bool isCopyRelevantReg =
++            regAddr == GS_REG_PRIM ||
++            regAddr == GS_REG_TEX0_2 ||
++            regAddr == GS_REG_TEX1_2 ||
++            regAddr == GS_REG_ALPHA_2 ||
++            regAddr == GS_REG_TEST_2 ||
++            regAddr == GS_REG_PABE ||
++            regAddr == GS_REG_FRAME_2 ||
++            regAddr == GS_REG_XYOFFSET_2 ||
++            regAddr == GS_REG_SCISSOR_2;
++        PS2_IF_AGRESSIVE_LOGS({
++            if (isCopyRelevantReg &&
++                (!fastPath1Enabled() || s_debugCopyRegCount.load(std::memory_order_relaxed) < 64u) &&
++                s_debugCopyRegCount.fetch_add(1u, std::memory_order_relaxed) < 64u)
++            {
++                RUNTIME_LOG("[gs:copy-reg] reg=0x"
++                            << std::hex << static_cast<uint32_t>(regAddr)
++                            << " value=0x" << value
++                            << std::dec
++                            << " primCtxt=" << static_cast<uint32_t>(m_prim.ctxt)
++                            << " ctx0fbp=" << m_ctx[0].frame.fbp
++                            << " ctx1fbp=" << m_ctx[1].frame.fbp
++                            << std::endl);
++            }
++        });
++    }
+ 
+     switch (regAddr)
+     {
+@@ -1562,7 +2398,8 @@
+         break;
+     }
+ 
+-    recordRegisterDebugEventUnlocked(regAddr, value);
++    if (!m_debugHistoryPaused)
++        recordRegisterDebugEventUnlocked(regAddr, value);
+ }
+ 
+ void GS::vertexKick(bool drawing)
