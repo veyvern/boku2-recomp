@@ -799,18 +799,20 @@ and diary save/load remain untested.
 
 ### Opt-in runtime performance patches
 
-Apply these ten patches sequentially after the baseline runtime patches above
+Apply these twelve patches sequentially after the baseline runtime patches above
 on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 
 1. [`ps2recomp-gs-fast-path1.patch`](../patches/ps2recomp-gs-fast-path1.patch) — opt-in `PS2X_FAST_PATH1=1`: packet-level GS staging, double-buffered `FastCommand` vector, lock-free `RunQueue()`.
 2. [`ps2recomp-gs-fast-cpu-raster.patch`](../patches/ps2recomp-gs-fast-cpu-raster.patch) — opt-in `PS2X_FAST_GS_RASTER=1`: parallel `DrawAlone` sprites, SSE2 `WriteSpanFor`, fast `UploadImageNow` row loops, and `QueuePrimitive` fast-submit cache (requires `ps2recomp-gs-fast-path1.patch`).
 3. [`ps2recomp-gs-fast-gif-decode.patch`](../patches/ps2recomp-gs-fast-gif-decode.patch) — opt-in `PS2X_FAST_GIF_DECODE=1`: specialized PACKED/REGLIST fast loops, hoisted `GSDrawState`, and inline `fastKickPrim` in `gs_frontend.cpp` (requires `ps2recomp-gs-fast-path1.patch`).
-4. [`ps2recomp-ipu-bulk-fifo.patch`](../patches/ps2recomp-ipu-bulk-fifo.patch) — bulk IPU output FIFO draining (always active; changes `ps2_ipu.h` layout, rebuild affected units).
-5. [`ps2recomp-ee-ipu-chcr-cache.patch`](../patches/ps2recomp-ee-ipu-chcr-cache.patch) — opt-in `PS2X_FAST_IPU_CHCR=1`: epoch-cached `fromIPU` CHCR and `GIF_STAT` pointers in `ps2_memory.cpp`.
-6. [`ps2recomp-ee-fast-timer-step.patch`](../patches/ps2recomp-ee-fast-timer-step.patch) — opt-in `PS2X_FAST_TIMER_STEP=1`: skips disabled EE timers and idle IPU/DMA ticks (requires `ps2recomp-ee-ipu-chcr-cache.patch`).
-7. [`ps2recomp-ee-monotonic-pacing.patch`](../patches/ps2recomp-ee-monotonic-pacing.patch) — opt-in `PS2X_MONOTONIC_PACING=1`: continuous guest-epoch deadline pacing with 100 ms lag clamp.
-8. [`ps2recomp-ee-fast-event-poll.patch`](../patches/ps2recomp-ee-fast-event-poll.patch) — opt-in `PS2X_FAST_EVENT_POLL=1`: lock-free fast path in `EeScheduler::processPendingEvents()`.
-9. [`ps2recomp-ee-fast-deadline-poll.patch`](../patches/ps2recomp-ee-fast-deadline-poll.patch) — opt-in `PS2X_FAST_DEADLINE_POLL=1`: lock-free/QPC-free guard in `EeScheduler::processDueDeadlines()`.
-10. [`ps2recomp-ee-fast-dispatch.patch`](../patches/ps2recomp-ee-fast-dispatch.patch) — opt-in `PS2X_FAST_DISPATCH=1`: 256-entry direct-mapped `pc -> fn` cache and tight same-thread dispatch loop.
+4. [`ps2recomp-gs-multi-tri-batch.patch`](../patches/ps2recomp-gs-multi-tri-batch.patch) — multi-triangle `FastCommand` batch handoff across `gs_frontend.cpp` and `gs_cpu_backend.cpp` when `PS2X_FAST_PATH1=1` and `PS2X_FAST_GIF_DECODE=1` (requires patches 1–3).
+5. [`ps2recomp-vif1-fast-unpack.patch`](../patches/ps2recomp-vif1-fast-unpack.patch) — opt-in `PS2X_FAST_VIF1_UNPACK=1`: unrolled/vectorized `cl == wl && !mask && mode == 0` VIF1 UNPACK fast path in `ps2_vif1_interpreter.cpp`.
+6. [`ps2recomp-ipu-bulk-fifo.patch`](../patches/ps2recomp-ipu-bulk-fifo.patch) — bulk IPU output FIFO draining (always active; changes `ps2_ipu.h` layout, rebuild affected units).
+7. [`ps2recomp-ee-ipu-chcr-cache.patch`](../patches/ps2recomp-ee-ipu-chcr-cache.patch) — opt-in `PS2X_FAST_IPU_CHCR=1`: epoch-cached `fromIPU` CHCR and `GIF_STAT` pointers in `ps2_memory.cpp`.
+8. [`ps2recomp-ee-fast-timer-step.patch`](../patches/ps2recomp-ee-fast-timer-step.patch) — opt-in `PS2X_FAST_TIMER_STEP=1`: skips disabled EE timers and idle IPU/DMA ticks (requires `ps2recomp-ee-ipu-chcr-cache.patch`).
+9. [`ps2recomp-ee-monotonic-pacing.patch`](../patches/ps2recomp-ee-monotonic-pacing.patch) — opt-in `PS2X_MONOTONIC_PACING=1`: continuous guest-epoch deadline pacing with 100 ms lag clamp.
+10. [`ps2recomp-ee-fast-event-poll.patch`](../patches/ps2recomp-ee-fast-event-poll.patch) — opt-in `PS2X_FAST_EVENT_POLL=1`: lock-free fast path in `EeScheduler::processPendingEvents()`.
+11. [`ps2recomp-ee-fast-deadline-poll.patch`](../patches/ps2recomp-ee-fast-deadline-poll.patch) — opt-in `PS2X_FAST_DEADLINE_POLL=1`: lock-free/QPC-free guard in `EeScheduler::processDueDeadlines()`.
+12. [`ps2recomp-ee-fast-dispatch.patch`](../patches/ps2recomp-ee-fast-dispatch.patch) — opt-in `PS2X_FAST_DISPATCH=1`: 256-entry direct-mapped `pc -> fn` cache and tight same-thread dispatch loop.
 
 All opt-in toggles default to OFF (`0`), preserving baseline behavior until explicitly enabled in the launch environment.
