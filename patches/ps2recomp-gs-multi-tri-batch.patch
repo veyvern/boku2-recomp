@@ -1,0 +1,633 @@
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -13,6 +13,11 @@
+ 
+ void ps2xFastPath1BeginPacket(GSRasterBackend *backend);
+ void ps2xFastPath1EndPacket(GSRasterBackend *backend);
++GSVertex *ps2xFastPath1ReserveMultiVerts(GSRasterBackend *backend, uint32_t maxVerts);
++void ps2xFastPath1CommitMultiVerts(GSRasterBackend *backend,
++                                   const GSDrawState &state,
++                                   uint8_t vtxPerPrim,
++                                   uint32_t primCount);
+ 
+ namespace
+ {
+@@ -32,6 +37,16 @@
+         {
+             const char *v = std::getenv("PS2X_FAST_GIF_DECODE");
+             return v && v[0] == '1' && v[1] == '\0';
++        }();
++        return enabled;
++    }
++
++    bool fastMultiTriEnabled()
++    {
++        static const bool enabled = []()
++        {
++            const char *v = std::getenv("PS2X_FAST_MULTI_TRI");
++            return !(v && v[0] == '0' && v[1] == '\0');
+         }();
+         return enabled;
+     }
+@@ -85,7 +100,9 @@
+                                     bool drawing,
+                                     bool &checkPreferredDisplay,
+                                     GSRasterBackend *backend,
+-                                    OnPreferredFn &&onPreferred)
++                                    OnPreferredFn &&onPreferred,
++                                    GSVertex *&multiOut,
++                                    uint32_t &multiPrimCount)
+     {
+         ++vtxIndex;
+         if constexpr (Prim == GS_PRIM_TRISTRIP)
+@@ -99,7 +116,18 @@
+                     onPreferred(batch);
+                     checkPreferredDisplay = false;
+                 }
+-                backend->Submit(batch);
++                if (multiOut)
++                {
++                    multiOut[0] = batch.vertices[0];
++                    multiOut[1] = batch.vertices[1];
++                    multiOut[2] = batch.vertices[2];
++                    multiOut += 3;
++                    ++multiPrimCount;
++                }
++                else
++                {
++                    backend->Submit(batch);
++                }
+             }
+             batch.vertices[0] = batch.vertices[1];
+             batch.vertices[1] = batch.vertices[2];
+@@ -116,7 +144,18 @@
+                     onPreferred(batch);
+                     checkPreferredDisplay = false;
+                 }
+-                backend->Submit(batch);
++                if (multiOut)
++                {
++                    multiOut[0] = batch.vertices[0];
++                    multiOut[1] = batch.vertices[1];
++                    multiOut[2] = batch.vertices[2];
++                    multiOut += 3;
++                    ++multiPrimCount;
++                }
++                else
++                {
++                    backend->Submit(batch);
++                }
+             }
+             vtxCount = 0;
+         }
+@@ -131,7 +170,18 @@
+                     onPreferred(batch);
+                     checkPreferredDisplay = false;
+                 }
+-                backend->Submit(batch);
++                if (multiOut)
++                {
++                    multiOut[0] = batch.vertices[0];
++                    multiOut[1] = batch.vertices[1];
++                    multiOut[2] = batch.vertices[2];
++                    multiOut += 3;
++                    ++multiPrimCount;
++                }
++                else
++                {
++                    backend->Submit(batch);
++                }
+             }
+             batch.vertices[1] = batch.vertices[2];
+             vtxCount = 2;
+@@ -143,7 +193,17 @@
+             if (drawing)
+             {
+                 onPreferred(batch);
+-                backend->Submit(batch);
++                if (multiOut)
++                {
++                    multiOut[0] = batch.vertices[0];
++                    multiOut[1] = batch.vertices[1];
++                    multiOut += 2;
++                    ++multiPrimCount;
++                }
++                else
++                {
++                    backend->Submit(batch);
++                }
+             }
+             vtxCount = 0;
+         }
+@@ -158,7 +218,17 @@
+                     onPreferred(batch);
+                     checkPreferredDisplay = false;
+                 }
+-                backend->Submit(batch);
++                if (multiOut)
++                {
++                    multiOut[0] = batch.vertices[0];
++                    multiOut[1] = batch.vertices[1];
++                    multiOut += 2;
++                    ++multiPrimCount;
++                }
++                else
++                {
++                    backend->Submit(batch);
++                }
+             }
+             vtxCount = 0;
+         }
+@@ -173,7 +243,17 @@
+                     onPreferred(batch);
+                     checkPreferredDisplay = false;
+                 }
+-                backend->Submit(batch);
++                if (multiOut)
++                {
++                    multiOut[0] = batch.vertices[0];
++                    multiOut[1] = batch.vertices[1];
++                    multiOut += 2;
++                    ++multiPrimCount;
++                }
++                else
++                {
++                    backend->Submit(batch);
++                }
+             }
+             batch.vertices[0] = batch.vertices[1];
+             vtxCount = 1;
+@@ -188,7 +268,16 @@
+                     onPreferred(batch);
+                     checkPreferredDisplay = false;
+                 }
+-                backend->Submit(batch);
++                if (multiOut)
++                {
++                    multiOut[0] = batch.vertices[0];
++                    multiOut += 1;
++                    ++multiPrimCount;
++                }
++                else
++                {
++                    backend->Submit(batch);
++                }
+             }
+             vtxCount = 0;
+         }
+@@ -1014,6 +1103,11 @@
+                         {
+                             updatePreferredDisplaySourceForDraw(b);
+                         };
++                        const bool tryMulti = fastPath1 && fastMultiTriEnabled();
++                        const uint32_t maxVerts =
++                            static_cast<uint32_t>(nloop) * static_cast<uint32_t>(nreg) * static_cast<uint32_t>(needed);
++                        GSVertex *multiOut = tryMulti ? ps2xFastPath1ReserveMultiVerts(backend, maxVerts) : nullptr;
++                        uint32_t multiPrimCount = 0u;
+ 
+                         dispatchPrimType(m_prim.type, [&](auto primTag)
+                         {
+@@ -1055,7 +1149,8 @@
+                                     vtx.fog = static_cast<uint8_t>((xHi >> 36) & 0xFFu);
+                                     fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
+                                                         ((xHi >> 47) & 1u) == 0u,
+-                                                        checkPreferred, backend, onPreferred);
++                                                        checkPreferred, backend, onPreferred,
++                                                        multiOut, multiPrimCount);
+                                 }
+                             }
+                             else if (nreg == 3u && regsPattern == 0x512ull) // ST + RGBAQ + XYZ2
+@@ -1095,7 +1190,8 @@
+                                     vtx.fog = curFog;
+                                     fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
+                                                         ((xHi >> 47) & 1u) == 0u,
+-                                                        checkPreferred, backend, onPreferred);
++                                                        checkPreferred, backend, onPreferred,
++                                                        multiOut, multiPrimCount);
+                                 }
+                             }
+                             else if (nreg == 3u && regsPattern == 0x413ull) // UV + RGBAQ + XYZF2
+@@ -1131,7 +1227,8 @@
+                                     vtx.fog = static_cast<uint8_t>((xHi >> 36) & 0xFFu);
+                                     fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
+                                                         ((xHi >> 47) & 1u) == 0u,
+-                                                        checkPreferred, backend, onPreferred);
++                                                        checkPreferred, backend, onPreferred,
++                                                        multiOut, multiPrimCount);
+                                 }
+                             }
+                             else if (nreg == 3u && regsPattern == 0x513ull) // UV + RGBAQ + XYZ2
+@@ -1167,7 +1264,8 @@
+                                     vtx.fog = curFog;
+                                     fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
+                                                         ((xHi >> 47) & 1u) == 0u,
+-                                                        checkPreferred, backend, onPreferred);
++                                                        checkPreferred, backend, onPreferred,
++                                                        multiOut, multiPrimCount);
+                                 }
+                             }
+                             else if (nreg == 2u && regsPattern == 0x41ull) // RGBAQ + XYZF2
+@@ -1199,7 +1297,8 @@
+                                     vtx.fog = static_cast<uint8_t>((xHi >> 36) & 0xFFu);
+                                     fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
+                                                         ((xHi >> 47) & 1u) == 0u,
+-                                                        checkPreferred, backend, onPreferred);
++                                                        checkPreferred, backend, onPreferred,
++                                                        multiOut, multiPrimCount);
+                                 }
+                             }
+                             else if (nreg == 2u && regsPattern == 0x51ull) // RGBAQ + XYZ2
+@@ -1231,7 +1330,8 @@
+                                     vtx.fog = curFog;
+                                     fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
+                                                         ((xHi >> 47) & 1u) == 0u,
+-                                                        checkPreferred, backend, onPreferred);
++                                                        checkPreferred, backend, onPreferred,
++                                                        multiOut, multiPrimCount);
+                                 }
+                             }
+                             else if (nreg == 2u && regsPattern == 0x53ull) // UV + XYZ2
+@@ -1260,7 +1360,8 @@
+                                     vtx.fog = curFog;
+                                     fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
+                                                         ((xHi >> 47) & 1u) == 0u,
+-                                                        checkPreferred, backend, onPreferred);
++                                                        checkPreferred, backend, onPreferred,
++                                                        multiOut, multiPrimCount);
+                                 }
+                             }
+                             else if (nreg == 2u && regsPattern == 0x43ull) // UV + XYZF2
+@@ -1289,7 +1390,8 @@
+                                     vtx.fog = static_cast<uint8_t>((xHi >> 36) & 0xFFu);
+                                     fastKickPrim<kPrim>(batch, vtxCount, vtxIndex,
+                                                         ((xHi >> 47) & 1u) == 0u,
+-                                                        checkPreferred, backend, onPreferred);
++                                                        checkPreferred, backend, onPreferred,
++                                                        multiOut, multiPrimCount);
+                                 }
+                             }
+                             else
+@@ -1342,7 +1444,8 @@
+                                             vtx.fog = static_cast<uint8_t>((hi >> 36) & 0xFFu);
+                                             const bool drawing = (regs[r] == 0x04) && (((hi >> 47) & 1u) == 0u);
+                                             fastKickPrim<kPrim>(batch, vtxCount, vtxIndex, drawing,
+-                                                                checkPreferred, backend, onPreferred);
++                                                                checkPreferred, backend, onPreferred,
++                                                                multiOut, multiPrimCount);
+                                             break;
+                                         }
+                                         case 0x05:
+@@ -1364,7 +1467,8 @@
+                                             vtx.fog = curFog;
+                                             const bool drawing = (regs[r] == 0x05) && (((hi >> 47) & 1u) == 0u);
+                                             fastKickPrim<kPrim>(batch, vtxCount, vtxIndex, drawing,
+-                                                                checkPreferred, backend, onPreferred);
++                                                                checkPreferred, backend, onPreferred,
++                                                                multiOut, multiPrimCount);
+                                             break;
+                                         }
+                                         case 0x0A:
+@@ -1377,6 +1481,10 @@
+                                 }
+                             }
+                         });
++
++                        if (multiPrimCount > 0u)
++                            ps2xFastPath1CommitMultiVerts(backend, batch.state,
++                                                          static_cast<uint8_t>(needed), multiPrimCount);
+ 
+                         m_curR = curR;
+                         m_curG = curG;
+@@ -1475,6 +1583,11 @@
+                     for (uint32_t i = 0; i < nreg; ++i)
+                         regs[i] = static_cast<uint8_t>((tagHi >> (i * 4u)) & 0xFu);
+                     const uint8_t *p = data + offset;
++                    const bool tryMulti = fastPath1 && fastMultiTriEnabled();
++                    const uint32_t maxVerts =
++                        static_cast<uint32_t>(nloop) * static_cast<uint32_t>(nreg) * static_cast<uint32_t>(needed);
++                    GSVertex *multiOut = tryMulti ? ps2xFastPath1ReserveMultiVerts(backend, maxVerts) : nullptr;
++                    uint32_t multiPrimCount = 0u;
+ 
+                     dispatchPrimType(m_prim.type, [&](auto primTag)
+                     {
+@@ -1521,7 +1634,8 @@
+                                     vtx.u = curU;
+                                     vtx.v = curV;
+                                     fastKickPrim<kPrim>(batch, vtxCount, vtxIndex, regs[r] == GS_REG_XYZF2,
+-                                                        checkPreferred, backend, onPreferred);
++                                                        checkPreferred, backend, onPreferred,
++                                                        multiOut, multiPrimCount);
+                                     break;
+                                 }
+                                 case GS_REG_XYZ2:
+@@ -1542,7 +1656,8 @@
+                                     vtx.v = curV;
+                                     vtx.fog = curFog;
+                                     fastKickPrim<kPrim>(batch, vtxCount, vtxIndex, regs[r] == GS_REG_XYZ2,
+-                                                        checkPreferred, backend, onPreferred);
++                                                        checkPreferred, backend, onPreferred,
++                                                        multiOut, multiPrimCount);
+                                     break;
+                                 }
+                                 case GS_REG_FOG:
+@@ -1554,6 +1669,10 @@
+                             }
+                         }
+                     });
++
++                    if (multiPrimCount > 0u)
++                        ps2xFastPath1CommitMultiVerts(backend, batch.state,
++                                                      static_cast<uint8_t>(needed), multiPrimCount);
+ 
+                     m_curR = curR;
+                     m_curG = curG;
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -57,6 +57,7 @@
+     enum class FastCmdKind : uint8_t
+     {
+         Submit,
++        SubmitMulti,
+         LoadClut,
+         BeginTransfer,
+         UploadImage,
+@@ -67,12 +68,61 @@
+         Finish,
+     };
+ 
++    struct MultiBatchMeta
++    {
++        GSDrawState state;
++        uint32_t vertOffset;
++        uint32_t primCount;
++        uint8_t vtxPerPrim;
++    };
++
++    struct VertexSlab
++    {
++        std::unique_ptr<GSVertex[]> data;
++        size_t size = 0u;
++        size_t cap = 0u;
++
++        void ensureFree(size_t extra)
++        {
++            const size_t needed = size + extra;
++            if (needed <= cap)
++                return;
++            size_t newCap = cap ? cap * 2u : 4096u;
++            while (newCap < needed)
++                newCap *= 2u;
++            auto next = std::make_unique_for_overwrite<GSVertex[]>(newCap);
++            if (size > 0u)
++                std::memcpy(next.get(), data.get(), size * sizeof(GSVertex));
++            data = std::move(next);
++            cap = newCap;
++        }
++
++        void append(const GSVertex *src, size_t count)
++        {
++            if (count == 0u)
++                return;
++            ensureFree(count);
++            std::memcpy(data.get() + size, src, count * sizeof(GSVertex));
++            size += count;
++        }
++
++        void clear() noexcept { size = 0u; }
++
++        void swap(VertexSlab &other) noexcept
++        {
++            data.swap(other.data);
++            std::swap(size, other.size);
++            std::swap(cap, other.cap);
++        }
++    };
++
+     struct FastCommand
+     {
+         FastCmdKind kind = FastCmdKind::Submit;
+         union Payload
+         {
+             GSPrimitiveBatch batch;
++            MultiBatchMeta multi;
+             struct
+             {
+                 GSTex0Reg tex0;
+@@ -95,7 +145,9 @@
+     struct FastQueueState
+     {
+         static constexpr size_t kMaxQueued = 65536u;
++        static constexpr size_t kMaxQueuedVerts = 65536u * 3u;
+         static constexpr size_t kMaxStaged = 4096u;
++        static constexpr size_t kMaxStagedVerts = 4096u * 3u;
+ 
+         std::mutex queueMutex;
+         std::condition_variable queueReady;
+@@ -103,8 +155,12 @@
+         std::vector<FastCommand> queue;
+         std::vector<FastCommand> work;
+         std::vector<FastCommand> staged;
++        VertexSlab queueVerts;
++        VertexSlab workVerts;
++        VertexSlab stagedVerts;
+         std::thread::id packetOwnerThread{};
+         uint32_t packetDepth = 0u;
++        bool asyncEnabled = false;
+         uint64_t submitted = 0u;
+         uint64_t lastQueuedVSync = 0u;
+         const GSRegisters *displayRegs = nullptr;
+@@ -119,6 +175,9 @@
+             queue.reserve(4096u);
+             work.reserve(4096u);
+             staged.reserve(256u);
++            queueVerts.ensureFree(32768u);
++            workVerts.ensureFree(32768u);
++            stagedVerts.ensureFree(4096u);
+         }
+ 
+         void appendCaptureIfNeededLocked()
+@@ -152,20 +211,39 @@
+             bool shouldNotify = false;
+             {
+                 std::unique_lock<std::mutex> lock(queueMutex);
+-                if (queue.size() >= kMaxQueued)
++                if (queue.size() >= kMaxQueued || queueVerts.size >= kMaxQueuedVerts)
+                 {
+                     backpressureWaits.fetch_add(1u, std::memory_order_relaxed);
+                     producerBlocked = true;
+-                    queueProgress.wait(lock, [this]() { return queue.size() < kMaxQueued; });
++                    queueProgress.wait(lock, [this]()
++                                       { return queue.size() < kMaxQueued && queueVerts.size < kMaxQueuedVerts; });
+                     producerBlocked = false;
+                 }
+                 const size_t prevSize = queue.size();
+                 appendCaptureIfNeededLocked();
++                uint32_t baseVertOffset = 0u;
++                if (stagedVerts.size > 0u)
++                {
++                    if (queueVerts.size == 0u)
++                    {
++                        queueVerts.swap(stagedVerts);
++                    }
++                    else
++                    {
++                        baseVertOffset = static_cast<uint32_t>(queueVerts.size);
++                        queueVerts.append(stagedVerts.data.get(), stagedVerts.size);
++                        stagedVerts.clear();
++                    }
++                }
+                 const size_t count = staged.size();
+                 if (queue.capacity() < queue.size() + count)
+                     queue.reserve(std::max(queue.capacity() * 2u, queue.size() + count));
+                 for (size_t i = 0; i < count; ++i)
++                {
++                    if (baseVertOffset != 0u && staged[i].kind == FastCmdKind::SubmitMulti)
++                        staged[i].u.multi.vertOffset += baseVertOffset;
+                     queue.push_back(std::move(staged[i]));
++                }
+                 submitted += count;
+                 shouldNotify = (prevSize == 0u);
+             }
+@@ -277,6 +355,37 @@
+     if (fast->packetOwnerThread != std::this_thread::get_id())
+         return;
+     if (--fast->packetDepth == 0u)
++        fast->flushStaged();
++}
++
++GSVertex *ps2xFastPath1ReserveMultiVerts(GSRasterBackend *backend, uint32_t maxVerts)
++{
++    FastQueueState *fast = lookupFastQueue(backend);
++    if (!fast || !fast->asyncEnabled || fast->packetDepth == 0u ||
++        fast->packetOwnerThread != std::this_thread::get_id())
++        return nullptr;
++    fast->stagedVerts.ensureFree(maxVerts);
++    return fast->stagedVerts.data.get() + fast->stagedVerts.size;
++}
++
++void ps2xFastPath1CommitMultiVerts(GSRasterBackend *backend,
++                                   const GSDrawState &state,
++                                   uint8_t vtxPerPrim,
++                                   uint32_t primCount)
++{
++    FastQueueState *fast = lookupFastQueue(backend);
++    if (!fast || primCount == 0u)
++        return;
++    FastCommand cmd;
++    cmd.kind = FastCmdKind::SubmitMulti;
++    cmd.u.multi.state = state;
++    cmd.u.multi.vertOffset = static_cast<uint32_t>(fast->stagedVerts.size);
++    cmd.u.multi.primCount = primCount;
++    cmd.u.multi.vtxPerPrim = vtxPerPrim;
++    fast->stagedVerts.size += static_cast<size_t>(primCount) * static_cast<size_t>(vtxPerPrim);
++    fast->staged.push_back(std::move(cmd));
++    if (fast->staged.size() >= FastQueueState::kMaxStaged ||
++        fast->stagedVerts.size >= FastQueueState::kMaxStagedVerts)
+         fast->flushStaged();
+ }
+ 
+@@ -2230,6 +2339,7 @@
+         {
+             std::lock_guard<std::mutex> lock(fast->queueMutex);
+             fast->stop = false;
++            fast->asyncEnabled = true;
+         }
+         else
+         {
+@@ -2246,6 +2356,7 @@
+         {
+             std::lock_guard<std::mutex> lock(fast->queueMutex);
+             fast->stop = true;
++            fast->asyncEnabled = false;
+         }
+         fast->queueReady.notify_all();
+     }
+@@ -2343,6 +2454,7 @@
+                 if (fast->queue.empty())
+                     return;
+                 fast->work.swap(fast->queue);
++                fast->workVerts.swap(fast->queueVerts);
+                 notifyProducer = fast->producerBlocked;
+                 fast->producerBlocked = false;
+             }
+@@ -2357,7 +2469,8 @@
+                     uint32_t category = kTimeOther;
+                     switch (command.kind)
+                     {
+-                    case FastCmdKind::Submit: category = kTimeSubmitOther; break;
++                    case FastCmdKind::Submit:
++                    case FastCmdKind::SubmitMulti: category = kTimeSubmitOther; break;
+                     case FastCmdKind::LoadClut: category = kTimeClut; break;
+                     case FastCmdKind::BeginTransfer: category = kTimeTransfer; break;
+                     case FastCmdKind::UploadImage: category = kTimeUpload; break;
+@@ -2371,6 +2484,62 @@
+                     case FastCmdKind::Submit:
+                         SubmitNow(command.u.batch);
+                         break;
++                    case FastCmdKind::SubmitMulti:
++                    {
++                        std::lock_guard<std::mutex> lock(m_mutex);
++                        const auto &m = command.u.multi;
++                        if (m_vram && m.primCount > 0u && m.vtxPerPrim > 0u)
++                        {
++                            if (gsStatsEnabled())
++                            {
++                                gsStats().prims[m.state.prim.type & 7u].fetch_add(m.primCount, std::memory_order_relaxed);
++                                if (m.state.prim.tme)
++                                    gsStats().texturedPrims.fetch_add(m.primCount, std::memory_order_relaxed);
++                            }
++                            GSPrimitiveBatch batch;
++                            batch.state = m.state;
++                            batch.vertexCount = m.vtxPerPrim;
++                            const GSVertex *v = fast->workVerts.data.get() + m.vertOffset;
++                            const bool multiWorker = RasterParticipants() > 1u;
++                            if (m.vtxPerPrim == 3u)
++                            {
++                                for (uint32_t i = 0u; i < m.primCount; ++i, v += 3)
++                                {
++                                    batch.vertices[0] = v[0];
++                                    batch.vertices[1] = v[1];
++                                    batch.vertices[2] = v[2];
++                                    if (multiWorker)
++                                        QueuePrimitive(batch);
++                                    else
++                                        DrawPrimitive(batch);
++                                }
++                            }
++                            else if (m.vtxPerPrim == 2u)
++                            {
++                                for (uint32_t i = 0u; i < m.primCount; ++i, v += 2)
++                                {
++                                    batch.vertices[0] = v[0];
++                                    batch.vertices[1] = v[1];
++                                    if (multiWorker)
++                                        QueuePrimitive(batch);
++                                    else
++                                        DrawPrimitive(batch);
++                                }
++                            }
++                            else
++                            {
++                                for (uint32_t i = 0u; i < m.primCount; ++i, ++v)
++                                {
++                                    batch.vertices[0] = v[0];
++                                    if (multiWorker)
++                                        QueuePrimitive(batch);
++                                    else
++                                        DrawPrimitive(batch);
++                                }
++                            }
++                        }
++                        break;
++                    }
+                     case FastCmdKind::LoadClut:
+                         LoadClutNow(command.u.clut.tex0, command.u.clut.texclut);
+                         break;
+@@ -2414,6 +2583,7 @@
+                 }
+             }
+             fast->work.clear();
++            fast->workVerts.clear();
+             bool idle = false;
+             bool hasWaiters = false;
+             {
