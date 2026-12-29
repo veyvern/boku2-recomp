@@ -49,6 +49,10 @@ This is an independent fan project maintained by [veyvern](https://github.com/ve
 
 ## Performance checkpoint
 
+The [29 December unified build](notes/performance-research.md#ferry-and-audio-investigation) reached 59.9985 guest fields/s over a 40-field Wooded test. A separate run averaged 41.60 on Ferry and 59.0 over two steady Pier samples. Startup audio losses and playback underruns remain open. The [release target](notes/gpu-acceleration.md#acceptance) requires exact visuals and audio with sustained 59.94 guest fields/s on the same build and settings.
+
+### Earlier Wooded experiments
+
 In two matched native replays on a Ryzen 7 7435HS, the VU1 write-slot change improved wooded-scene speed from 10.32 to 11.88 and from 11.04 to 11.72 guest fields per second. Matching rendered pixels and source PCM were preserved across the native runs. Audio still recorded 14 underrun starts in each measured interval. PCSX2 advanced at full speed in the same scene with its normal speed limiter. The native 640×448 async CPU GS and PCSX2 D3D12 render paths differ. [Benchmark and settings](notes/native-startup.md#verified-vu-integer-and-accumulator-write-occupancy)
 
 The next VU1 store-retirement change raised the same scene from 11.76 to 12.05 and from 11.20 to 11.80 guest fields per second in opposite-order runs. Matching captures and PCM were preserved, with 14 underrun starts per run. [Store retirement benchmark](notes/native-startup.md#verified-vu-store-retirement-scan)
@@ -66,13 +70,42 @@ An experimental VU1 loop-carry path improved the wooded scene over guest fields 
 | Off then on | 15.47 fields/s | 18.87 fields/s | 14 → 11 |
 | On then off | 17.38 fields/s | 19.35 fields/s | 13 → 13 |
 
-Field-2251 RGBA and VRAM matched byte for byte, common source PCM matched, and neither pair recorded audio drops in the measured window. The control varied between runs, and the scene remains below the 59.94 fields/s target. The optimization is pending cross-scene verification before release.
+Field-2251 RGBA and VRAM matched byte for byte, common source PCM matched, and neither pair recorded audio drops in the measured window. The control varied between runs and both pairs fell below 59.94 fields/s. The optimization is pending cross-scene verification before release.
 
 ## Development
 
 For an existing checkout, start with [project instructions](AGENTS.md) and the newest local `HANDOFF.md` checkpoint. [Antigravity setup and transfer guide](ANTIGRAVITY.md) covers the Windows workspace and retained experiments.
 
 Use the pinned PS2Recomp revision and apply the port patches in the documented order. The startup notes record the Windows build, local disc input, and replay checks. [Build and patch notes](notes/native-startup.md)
+
+### Build and launch
+
+1. Clone this repository and check out pinned PS2Recomp revision `a25c97a4284aab547cbf6f50758238c8cf4ac827`.
+2. Apply the baseline runtime/IOP patches, then apply the 21 opt-in performance patches sequentially from [opt-in runtime performance patches](notes/native-startup.md#opt-in-runtime-performance-patches).
+3. Build Release x64 with Visual Studio / CMake (`ps2xRuntime`, `ps2xIOP`, and `ps2EntryRunner`).
+4. Place your own `SCPS_150.26` ELF, disc image (`my ps2 game.iso`), and writable `mc0/`/`mc1/` directories beside the runner, and launch with the verified opt-in environment flags:
+
+```cmd
+set PS2X_GS_ASYNC=1
+set PS2X_LOOP_CARRY=off
+set PS2X_DEFER_NO_DUE_CLOCK=0
+set PS2X_FAST_EE_DEADLINE=0
+set PS2X_FAST_PATH1=1
+set PS2X_MONOTONIC_PACING=1
+set PS2X_FAST_IPU_CHCR=1
+set PS2X_FAST_EVENT_POLL=1
+set PS2X_FAST_DEADLINE_POLL=1
+set PS2X_FAST_DISPATCH=1
+set PS2X_FAST_TIMER_STEP=1
+set PS2X_FAST_GS_RASTER=1
+set PS2X_FAST_GIF_DECODE=1
+set PS2X_FAST_VIF1_UNPACK=1
+set PS2X_FAST_CHECKPOINT=1
+set PS2X_FAST_DMA_POOL=1
+set PS2X_FAST_GS_NOTIFY=1
+set PS2X_PACE_BOOT_SPU=1
+ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
+```
 
 <details>
 <summary>Disc identity, function map, and reproduction checks</summary>
