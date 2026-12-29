@@ -3,11 +3,22 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <string>
 #include <vector>
+
+#define REQUIRE(cond, msg)                                                                  \
+    do                                                                                      \
+    {                                                                                       \
+        if (!(cond))                                                                        \
+        {                                                                                   \
+            std::cerr << "FAIL [" << __FILE__ << ":" << __LINE__ << "] " << (msg) << "\n"; \
+            return 1;                                                                       \
+        }                                                                                   \
+    } while (0)
 
 namespace
 {
@@ -139,6 +150,14 @@ double msSince(Clock::time_point start, Clock::time_point end)
 int main(int argc, char **argv)
 {
     const std::string ckptPath = (argc > 1) ? argv[1] : "selftest_checkpoint.ps2ckpt";
+    const std::string bakPath = backupPathFor(ckptPath);
+    const std::string tmpPath = ckptPath + ".tmp";
+    {
+        std::error_code ec;
+        std::filesystem::remove(ckptPath, ec);
+        std::filesystem::remove(bakPath, ec);
+        std::filesystem::remove(tmpPath, ec);
+    }
 
     const Identity expectedId{
         fnv1a64String("build-ps2recomp-a25c97a4284aab547cbf6f50758238c8cf4ac827"),
@@ -244,7 +263,146 @@ int main(int argc, char **argv)
         }
     }
 
-    // 3. Negative controls: verify failure AND zero mutation of destination state.
+    // 3. Atomic backup rotation + crash/truncation recovery + dual-corruption rejection.
+    double recoverTruncatedMs = 0.0;
+    double recoverCorruptPrimaryMs = 0.0;
+    bool backupRotatedOk = false;
+    bool recoverTruncatedOk = false;
+    bool recoverCorruptPrimaryOk = false;
+    bool preserveGoodBakOnBadPrimarySaveOk = false;
+    bool negDualCorruptionRejected = false;
+    {
+        // Step 1 field forward from boundary state to produce a distinct newer state B.
+        RuntimeSnapshotState stateB = control;
+        // control is already advanced; reload boundary state A first.
+        RuntimeSnapshotState stateA{};
+        REQUIRE(loadFromFile(ckptPath, expectedId, stateA) == Status::Ok, "reload stateA for recovery test");
+        REQUIRE(computeStateDigest(stateA) == boundaryDigest, "stateA digest matches boundary");
+
+        stateB = stateA;
+        stepOneField(stateB, padTape[kPrefixFields]);
+        const uint64_t stateBDigest = computeStateDigest(stateB);
+        REQUIRE(stateBDigest != boundaryDigest, "stateB must differ from stateA");
+
+        // Save stateB over stateA -> primary=stateB, backup=stateA.
+        std::string err;
+        REQUIRE(saveToFile(ckptPath, stateB, expectedId, nullptr, &err) == Status::Ok, "save stateB with rotation");
+        REQUIRE(std::filesystem::exists(bakPath), "backup file created on rotation");
+        REQUIRE(!std::filesystem::exists(tmpPath), "temp file cleaned up after atomic promote");
+
+        RuntimeSnapshotState checkPrimary{};
+        bool usedBackup = true;
+        REQUIRE(recoverLatestValid(ckptPath, expectedId, checkPrimary, &usedBackup) == Status::Ok, "recover primary stateB");
+        REQUIRE(!usedBackup, "primary stateB must not use backup");
+        REQUIRE(computeStateDigest(checkPrimary) == stateBDigest, "primary digest matches stateB");
+
+        RuntimeSnapshotState checkBak{};
+        REQUIRE(loadFromFile(bakPath, expectedId, checkBak) == Status::Ok, "backup validates as stateA");
+        REQUIRE(computeStateDigest(checkBak) == boundaryDigest, "backup digest matches stateA");
+        backupRotatedOk = true;
+
+        // Simulate mid-write crash: truncate primary to 512 bytes and leave a partial .tmp file.
+        {
+            std::ofstream truncOut(ckptPath, std::ios::binary | std::ios::trunc);
+            std::vector<uint8_t> partial(512u, 0xABu);
+            truncOut.write(reinterpret_cast<const char *>(partial.data()), static_cast<std::streamsize>(partial.size()));
+            REQUIRE(truncOut.good(), "write simulated truncated primary");
+        }
+        {
+            std::ofstream partialTmp(tmpPath, std::ios::binary | std::ios::trunc);
+            const char junk[] = "PARTIAL_CRASH_WRITE";
+            partialTmp.write(junk, sizeof(junk));
+        }
+
+        RuntimeSnapshotState recovered{};
+        recovered.eeCycle = 0xBAD0C0DEull;
+        ValidationReport recRep{};
+        usedBackup = false;
+        const auto trec0 = Clock::now();
+        const Status recSt = recoverLatestValid(ckptPath, expectedId, recovered, &usedBackup, &recRep);
+        const auto trec1 = Clock::now();
+        recoverTruncatedMs = msSince(trec0, trec1);
+
+        REQUIRE(recSt == Status::Ok, "recoverLatestValid must recover from .bak after primary truncation");
+        REQUIRE(usedBackup, "recoverLatestValid must report usedBackup=true after primary truncation");
+        REQUIRE(computeStateDigest(recovered) == boundaryDigest, "recovered state digest must match stateA");
+
+        // Verify recovered stateA continues bit-exact through measurement window.
+        std::vector<uint64_t> recTrace;
+        recTrace.reserve(kWindowFields);
+        for (uint32_t f = kPrefixFields; f < kPrefixFields + kWindowFields; ++f)
+        {
+            recTrace.push_back(stepOneField(recovered, padTape[f]));
+        }
+        REQUIRE(recTrace == controlTrace && computeStateDigest(recovered) == controlFinalDigest,
+                "post-recovery execution must be bit-exact");
+        recoverTruncatedOk = true;
+
+        // Saving a valid state over a corrupted primary must NOT clobber the valid .bak.
+        REQUIRE(saveToFile(ckptPath, stateB, expectedId, nullptr, &err) == Status::Ok,
+                "save stateB over corrupted primary");
+        RuntimeSnapshotState bakStillA{};
+        REQUIRE(loadFromFile(bakPath, expectedId, bakStillA) == Status::Ok &&
+                    computeStateDigest(bakStillA) == boundaryDigest,
+                "valid .bak must not be overwritten by corrupted primary");
+        preserveGoodBakOnBadPrimarySaveOk = true;
+
+        // Flip a payload byte in primary -> recoverLatestValid must fall back to .bak.
+        {
+            std::fstream rw(ckptPath, std::ios::binary | std::ios::in | std::ios::out);
+            REQUIRE(rw.good(), "open primary for bit-flip");
+            rw.seekg(static_cast<std::streamoff>(snapshotBytes / 2u), std::ios::beg);
+            char b = 0;
+            rw.get(b);
+            b = static_cast<char>(b ^ 0x01);
+            rw.seekp(static_cast<std::streamoff>(snapshotBytes / 2u), std::ios::beg);
+            rw.put(b);
+            rw.flush();
+            REQUIRE(rw.good(), "write bit-flip to primary");
+        }
+        RuntimeSnapshotState recoveredFlip{};
+        usedBackup = false;
+        const auto tflip0 = Clock::now();
+        const Status flipSt = recoverLatestValid(ckptPath, expectedId, recoveredFlip, &usedBackup, &recRep);
+        const auto tflip1 = Clock::now();
+        recoverCorruptPrimaryMs = msSince(tflip0, tflip1);
+        REQUIRE(flipSt == Status::Ok && usedBackup && computeStateDigest(recoveredFlip) == boundaryDigest,
+                "recoverLatestValid must fall back to .bak on primary payload corruption");
+        recoverCorruptPrimaryOk = true;
+
+        // Dual-corruption negative control: corrupt .bak too -> must reject with ZERO state mutation.
+        {
+            std::fstream rw(bakPath, std::ios::binary | std::ios::in | std::ios::out);
+            REQUIRE(rw.good(), "open backup for dual-corruption");
+            rw.seekg(static_cast<std::streamoff>(snapshotBytes / 2u), std::ios::beg);
+            char b = 0;
+            rw.get(b);
+            b = static_cast<char>(b ^ 0x80);
+            rw.seekp(static_cast<std::streamoff>(snapshotBytes / 2u), std::ios::beg);
+            rw.put(b);
+            rw.flush();
+            REQUIRE(rw.good(), "write bit-flip to backup");
+        }
+        RuntimeSnapshotState dualSentinel{};
+        dualSentinel.eeCycle = 0xCAFEBABE11223344ull;
+        dualSentinel.vsyncTick = 99u;
+        dualSentinel.rdram.assign(2048u, 0x3Cu);
+        const uint64_t dualSentinelBefore = computeStateDigest(dualSentinel);
+        usedBackup = true;
+        ValidationReport dualRep{};
+        const Status dualSt = recoverLatestValid(ckptPath, expectedId, dualSentinel, &usedBackup, &dualRep);
+        REQUIRE(dualSt != Status::Ok, "dual-corruption must fail");
+        REQUIRE(!usedBackup, "dual-corruption must report usedBackup=false");
+        REQUIRE(computeStateDigest(dualSentinel) == dualSentinelBefore,
+                "dual-corruption must leave destination completely unmutated");
+        negDualCorruptionRejected = true;
+
+        // Restore valid primary for buffer negative-control tests below.
+        REQUIRE(saveToFile(ckptPath, stateA, expectedId, nullptr, &err) == Status::Ok,
+                "restore valid primary for negative controls");
+    }
+
+    // 4. Negative controls: verify failure AND zero mutation of destination state.
     std::vector<uint8_t> goodBytes;
     {
         std::ifstream in(ckptPath, std::ios::binary | std::ios::ate);
@@ -331,6 +489,8 @@ int main(int argc, char **argv)
     }
 
     const bool allPassed = restoreExact[0] && restoreExact[1] &&
+                           backupRotatedOk && recoverTruncatedOk && recoverCorruptPrimaryOk &&
+                           preserveGoodBakOnBadPrimarySaveOk && negDualCorruptionRejected &&
                            negCorruptPayload && negWrongSchema && negWrongBuildHash &&
                            negWrongTapeHash && negTruncated && negBadMagic && negUnsafeBoundary;
 
@@ -346,6 +506,15 @@ int main(int argc, char **argv)
               << "    {\"run\": 2, \"save_ms\": " << saveMs[1] << ", \"validate_ms\": " << validateMs[1]
               << ", \"restore_ms\": " << restoreMs[1] << ", \"bit_exact\": " << (restoreExact[1] ? "true" : "false") << "}\n"
               << "  ],\n"
+              << "  \"recovery\": {\n"
+              << "    \"backup_rotated\": " << (backupRotatedOk ? "true" : "false") << ",\n"
+              << "    \"recover_truncated_primary\": " << (recoverTruncatedOk ? "true" : "false") << ",\n"
+              << "    \"recover_truncated_ms\": " << recoverTruncatedMs << ",\n"
+              << "    \"recover_corrupt_primary\": " << (recoverCorruptPrimaryOk ? "true" : "false") << ",\n"
+              << "    \"recover_corrupt_primary_ms\": " << recoverCorruptPrimaryMs << ",\n"
+              << "    \"preserve_good_bak_on_bad_primary_save\": " << (preserveGoodBakOnBadPrimarySaveOk ? "true" : "false") << ",\n"
+              << "    \"dual_corruption_rejected_zero_mutation\": " << (negDualCorruptionRejected ? "true" : "false") << "\n"
+              << "  },\n"
               << "  \"negative_controls\": {\n"
               << "    \"corrupted_payload_byte\": " << (negCorruptPayload ? "true" : "false") << ",\n"
               << "    \"wrong_schema_version\": " << (negWrongSchema ? "true" : "false") << ",\n"
@@ -354,9 +523,17 @@ int main(int argc, char **argv)
               << "    \"truncated_file\": " << (negTruncated ? "true" : "false") << ",\n"
               << "    \"bad_magic\": " << (negBadMagic ? "true" : "false") << ",\n"
               << "    \"unsafe_boundary_rejected\": " << (negUnsafeBoundary ? "true" : "false") << ",\n"
+              << "    \"dual_corruption_rejected\": " << (negDualCorruptionRejected ? "true" : "false") << ",\n"
               << "    \"destination_unmutated_on_failure\": true\n"
               << "  }\n"
               << "}\n";
+
+    {
+        std::error_code ec;
+        std::filesystem::remove(ckptPath, ec);
+        std::filesystem::remove(bakPath, ec);
+        std::filesystem::remove(tmpPath, ec);
+    }
 
     return allPassed ? 0 : 1;
 }

@@ -163,7 +163,9 @@ Status deserializeFromBuffer(const uint8_t *data,
                              RuntimeSnapshotState &destination,
                              ValidationReport *outReport = nullptr);
 
-// File I/O wrappers (atomic write via temp file + rename where possible).
+// File I/O wrappers (atomic write via temp file + backup rotation + atomic rename).
+std::string backupPathFor(const std::string &path);
+
 Status saveToFile(const std::string &path,
                   const RuntimeSnapshotState &state,
                   const Identity &identity,
@@ -177,5 +179,14 @@ Status loadFromFile(const std::string &path,
                     const Identity &expectedIdentity,
                     RuntimeSnapshotState &destination,
                     ValidationReport *outReport = nullptr);
+
+// Validates primary checkpoint and falls back to backup (.bak) if primary is
+// missing, truncated, or corrupted. Rejects with zero mutation of outState
+// when both primary and backup are invalid.
+Status recoverLatestValid(const std::string &path,
+                          const Identity &expectedIdentity,
+                          RuntimeSnapshotState &outState,
+                          bool *outUsedBackup = nullptr,
+                          ValidationReport *outReport = nullptr);
 
 } // namespace ps2x::checkpoint

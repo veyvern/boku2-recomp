@@ -6,6 +6,16 @@
 #include <fstream>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <io.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace ps2x::checkpoint
 {
 
@@ -105,6 +115,65 @@ bool readFileBytes(const std::string &path, std::vector<uint8_t> &out)
     if (!out.empty() && !in.read(reinterpret_cast<char *>(out.data()), static_cast<std::streamsize>(out.size())))
         return false;
     return true;
+}
+
+bool writeAndSyncFile(const std::string &path, const std::vector<uint8_t> &buffer, std::string *outDetail)
+{
+    std::FILE *fp = nullptr;
+#ifdef _WIN32
+    if (fopen_s(&fp, path.c_str(), "wb") != 0)
+        fp = nullptr;
+#else
+    fp = std::fopen(path.c_str(), "wb");
+#endif
+    if (!fp)
+    {
+        if (outDetail) *outDetail = "failed to open temp file for write";
+        return false;
+    }
+    bool ok = true;
+    if (!buffer.empty())
+    {
+        ok = (std::fwrite(buffer.data(), 1u, buffer.size(), fp) == buffer.size());
+    }
+    if (ok && std::fflush(fp) != 0)
+        ok = false;
+    if (ok)
+    {
+#ifdef _WIN32
+        if (_commit(_fileno(fp)) != 0)
+            ok = false;
+#else
+        if (fsync(fileno(fp)) != 0)
+            ok = false;
+#endif
+    }
+    if (std::fclose(fp) != 0)
+        ok = false;
+    if (!ok && outDetail)
+        *outDetail = "write or flush failed";
+    return ok;
+}
+
+bool atomicReplaceFile(const std::string &srcPath, const std::string &dstPath, std::string *outDetail)
+{
+#ifdef _WIN32
+    const std::filesystem::path src(srcPath);
+    const std::filesystem::path dst(dstPath);
+    if (MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0)
+        return true;
+    if (outDetail)
+        *outDetail = "MoveFileExW failed with error " + std::to_string(GetLastError());
+    return false;
+#else
+    std::error_code ec;
+    std::filesystem::rename(srcPath, dstPath, ec);
+    if (!ec)
+        return true;
+    if (outDetail)
+        *outDetail = "atomic rename failed: " + ec.message();
+    return false;
+#endif
 }
 
 } // namespace
@@ -352,8 +421,9 @@ ValidationReport validateBuffer(const uint8_t *data,
     }
 
     const uint64_t tableBytes = static_cast<uint64_t>(h.sectionCount) * sizeof(SectionEntry);
-    const uint64_t expectedTotal = static_cast<uint64_t>(sizeof(Header)) + tableBytes + h.payloadBytes;
-    if (static_cast<uint64_t>(size) != expectedTotal)
+    const uint64_t overheadBytes = static_cast<uint64_t>(sizeof(Header)) + tableBytes;
+    if (static_cast<uint64_t>(size) < overheadBytes ||
+        static_cast<uint64_t>(size) - overheadBytes != h.payloadBytes)
     {
         report.status = Status::Truncated;
         report.detail = "file size does not match header + section table + payload";
@@ -474,6 +544,11 @@ Status deserializeFromBuffer(const uint8_t *data,
     return Status::Ok;
 }
 
+std::string backupPathFor(const std::string &path)
+{
+    return path + ".bak";
+}
+
 Status saveToFile(const std::string &path,
                   const RuntimeSnapshotState &state,
                   const Identity &identity,
@@ -486,35 +561,48 @@ Status saveToFile(const std::string &path,
         return st;
 
     const std::string tmpPath = path + ".tmp";
+    if (!writeAndSyncFile(tmpPath, buffer, outDetail))
     {
-        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-        if (!out)
+        std::error_code rmEc;
+        std::filesystem::remove(tmpPath, rmEc);
+        return Status::IoError;
+    }
+
+    // Rotate existing valid primary to .bak before promoting .tmp so an
+    // interrupted or failed save never destroys the last verified checkpoint.
+    const std::string bakPath = backupPathFor(path);
+    std::error_code existEc;
+    bool rotatedBackup = false;
+    if (std::filesystem::exists(path, existEc) && !existEc)
+    {
+        const ValidationReport existingReport = validateFile(path, identity);
+        if (existingReport.status == Status::Ok)
         {
-            if (outDetail) *outDetail = "failed to open temp file for write";
-            return Status::IoError;
-        }
-        out.write(reinterpret_cast<const char *>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
-        out.flush();
-        if (!out.good())
-        {
-            if (outDetail) *outDetail = "write failed";
-            return Status::IoError;
+            std::string rotErr;
+            if (!atomicReplaceFile(path, bakPath, &rotErr))
+            {
+                std::error_code rmEc;
+                std::filesystem::remove(tmpPath, rmEc);
+                if (outDetail) *outDetail = "backup rotation failed: " + rotErr;
+                return Status::IoError;
+            }
+            rotatedBackup = true;
         }
     }
 
-    std::error_code ec;
-    std::filesystem::rename(tmpPath, path, ec);
-    if (ec)
+    std::string renameErr;
+    if (!atomicReplaceFile(tmpPath, path, &renameErr))
     {
-        std::filesystem::remove(path, ec);
-        ec.clear();
-        std::filesystem::rename(tmpPath, path, ec);
-        if (ec)
+        std::error_code rmEc;
+        std::filesystem::remove(tmpPath, rmEc);
+        if (rotatedBackup)
         {
-            std::filesystem::remove(tmpPath, ec);
-            if (outDetail) *outDetail = "atomic rename failed: " + ec.message();
-            return Status::IoError;
+            // Restore rotated backup back to primary if promotion failed.
+            std::string restoreErr;
+            atomicReplaceFile(bakPath, path, &restoreErr);
         }
+        if (outDetail) *outDetail = "atomic promote failed: " + renameErr;
+        return Status::IoError;
     }
 
     if (outBytesWritten)
@@ -552,6 +640,45 @@ Status loadFromFile(const std::string &path,
         return Status::IoError;
     }
     return deserializeFromBuffer(bytes.data(), bytes.size(), expectedIdentity, destination, outReport);
+}
+
+Status recoverLatestValid(const std::string &path,
+                          const Identity &expectedIdentity,
+                          RuntimeSnapshotState &outState,
+                          bool *outUsedBackup,
+                          ValidationReport *outReport)
+{
+    if (outUsedBackup)
+        *outUsedBackup = false;
+
+    ValidationReport primaryReport{};
+    const Status primaryStatus = loadFromFile(path, expectedIdentity, outState, &primaryReport);
+    if (primaryStatus == Status::Ok)
+    {
+        if (outReport)
+            *outReport = std::move(primaryReport);
+        return Status::Ok;
+    }
+
+    ValidationReport backupReport{};
+    const std::string bakPath = backupPathFor(path);
+    const Status backupStatus = loadFromFile(bakPath, expectedIdentity, outState, &backupReport);
+    if (backupStatus == Status::Ok)
+    {
+        if (outUsedBackup)
+            *outUsedBackup = true;
+        if (outReport)
+            *outReport = std::move(backupReport);
+        return Status::Ok;
+    }
+
+    if (outReport)
+    {
+        *outReport = primaryReport;
+        outReport->detail = "primary(" + std::string(statusToString(primaryStatus)) + ": " + primaryReport.detail +
+                            "); backup(" + std::string(statusToString(backupStatus)) + ": " + backupReport.detail + ")";
+    }
+    return primaryStatus;
 }
 
 } // namespace ps2x::checkpoint
