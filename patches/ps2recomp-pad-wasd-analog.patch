@@ -1,0 +1,113 @@
+diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+--- a/ps2xRuntime/src/lib/ps2_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_pad.cpp
+@@ -1,11 +1,13 @@
+ #include "runtime/ps2_pad.h"
+ #include "ps2_host_backend.h"
++#include <cmath>
+ #include <cstring>
+ 
+ namespace
+ {
+     constexpr uint8_t kPadAnalogMarker = 0x73;
+     constexpr uint8_t kPadStickCenter = 0x80;
++    constexpr float kPadStickDeadzone = 0.15f;
+ 
+     constexpr uint16_t PAD_LEFT = 0x0080u;
+     constexpr uint16_t PAD_DOWN = 0x0040u;
+@@ -40,6 +42,7 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+     uint16_t btns = 0xFFFFu;
+     constexpr int kGamepad = 0;
+     const bool useGamepad = IsGamepadAvailable(kGamepad);
++    bool gamepadLeftStickActive = false;
+     auto clearBit = [&btns](uint16_t mask)
+     { btns &= ~mask; };
+ 
+@@ -82,41 +85,58 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+         float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
+         float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
+         float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
++        gamepadLeftStickActive = (std::fabs(lx) > kPadStickDeadzone) || (std::fabs(ly) > kPadStickDeadzone);
+         data[6] = static_cast<uint8_t>(128 + lx * 127);
+         data[7] = static_cast<uint8_t>(128 + ly * 127);
+         data[4] = static_cast<uint8_t>(128 + rx * 127);
+         data[5] = static_cast<uint8_t>(128 + ry * 127);
+     }
+-    else
++
++    const bool kbUp = IsKeyDown(KEY_UP) || IsKeyDown(KEY_W);
++    const bool kbDown = IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S);
++    const bool kbLeft = IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A);
++    const bool kbRight = IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D);
++
++    if (kbUp)
++        clearBit(PAD_UP);
++    if (kbDown)
++        clearBit(PAD_DOWN);
++    if (kbLeft)
++        clearBit(PAD_LEFT);
++    if (kbRight)
++        clearBit(PAD_RIGHT);
++    if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
++        clearBit(PAD_CROSS);
++    if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
++        clearBit(PAD_CIRCLE);
++    if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
++        clearBit(PAD_SQUARE);
++    if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
++        clearBit(PAD_TRIANGLE);
++    if (IsKeyDown(KEY_Q))
++        clearBit(PAD_L1);
++    if (IsKeyDown(KEY_E))
++        clearBit(PAD_R1);
++    if (IsKeyDown(KEY_LEFT_SHIFT))
++        clearBit(PAD_L2);
++    if (IsKeyDown(KEY_RIGHT_SHIFT))
++        clearBit(PAD_R2);
++    if (IsKeyDown(KEY_ENTER))
++        clearBit(PAD_START);
++    if (IsKeyDown(KEY_TAB))
++        clearBit(PAD_SELECT);
++
++    if (!gamepadLeftStickActive)
+     {
+-        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
+-            clearBit(PAD_UP);
+-        if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))
+-            clearBit(PAD_DOWN);
+-        if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A))
+-            clearBit(PAD_LEFT);
+-        if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
+-            clearBit(PAD_RIGHT);
+-        if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
+-            clearBit(PAD_CROSS);
+-        if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
+-            clearBit(PAD_CIRCLE);
+-        if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
+-            clearBit(PAD_SQUARE);
+-        if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
+-            clearBit(PAD_TRIANGLE);
+-        if (IsKeyDown(KEY_Q))
+-            clearBit(PAD_L1);
+-        if (IsKeyDown(KEY_E))
+-            clearBit(PAD_R1);
+-        if (IsKeyDown(KEY_LEFT_SHIFT))
+-            clearBit(PAD_L2);
+-        if (IsKeyDown(KEY_RIGHT_SHIFT))
+-            clearBit(PAD_R2);
+-        if (IsKeyDown(KEY_ENTER))
+-            clearBit(PAD_START);
+-        if (IsKeyDown(KEY_TAB))
+-            clearBit(PAD_SELECT);
++        if (kbLeft != kbRight)
++            data[6] = kbLeft ? 0u : 255u;
++        else if (kbLeft && kbRight)
++            data[6] = kPadStickCenter;
++
++        if (kbUp != kbDown)
++            data[7] = kbUp ? 0u : 255u;
++        else if (kbUp && kbDown)
++            data[7] = kPadStickCenter;
+     }
+ 
+     data[2] = static_cast<uint8_t>(btns & 0xFF);
