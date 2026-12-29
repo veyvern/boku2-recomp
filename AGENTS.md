@@ -1,12 +1,12 @@
 # AGENTS.md — PS2 Windows Port
 
-Open the existing **PS2 Windows Port** Git root. In Antigravity use the local checkout and read [the transfer guide](ANTIGRAVITY.md) once. On every resume use the newest `## Resume` in this root's `HANDOFF.md`. A handover does not lift a pause. Use [README.md](README.md) for pinned inputs and [development tools](notes/development-tools.md) for procedures.
+Open the existing **PS2 Windows Port** Git root. In Antigravity read `ANTIGRAVITY.md` once if present. Use the newest `## Resume` in this root's `HANDOFF.md` for current state. A handover does not lift a pause. Use [README.md](README.md) for pinned inputs and [development tools](notes/development-tools.md) for procedures.
 
 ## First decision on every resume
 
 1. Apply current user scope and any pause first. The coordinator checks [branch, dirty paths, newest local `## Resume` and owners](notes/development-tools.md#resume) once. Use the same checkout across accounts. For status only, verify the relevant result or owner and report changes without starting jobs. If context is missing, search older entries by run label or topic. Skip historical quick starts. On a clean clone, use [native startup](notes/native-startup.md) and tracked tests. Treat absent local evidence as unknown.
 2. Match the run manifest and actual outputs. **Verified** → reuse. **Live or queued** → follow the owner. **Partial** → preserve the prefix, identify the missing interval. **Absent** → reproduce only the necessary prerequisite. [Reuse the build tree](notes/development-tools.md#resume-an-interrupted-build), generated C++, PCH and tracking logs. Never force reuse by copying objects or touching timestamps.
-3. Name the decision, evidence gap, control and stop conditions. Aim for a [decisive local check](notes/development-tools.md#select-tests-by-changed-behavior) within 60 seconds of an edit. This is a target, never a timeout or reason to skip verification.
+3. State the decision, control and evidence gap. Follow the [edit and verification workflow](notes/development-tools.md#edit-and-verification-workflow) for every subsystem. Target a useful first verdict in 60 seconds. Count build, queue and analysis time. A timeout or skipped check is inconclusive.
 
 ## Continue through benchmarks
 
@@ -16,13 +16,16 @@ Verify exit, required artifacts and comparisons. Advance immediately to the next
 
 ## Goal and current baseline
 
+**Release goal — 100% visual and audio parity with the original PS2 game at native Windows x64 performance.** The same build and settings must sustain 59.94 guest fields/s with correct pacing and responsive input. Require zero differing pixels and bit-exact source PCM where directly comparable. Match music, dialogue, sound effects and their timing to the PS2 reference. Keep audio synchronized with video throughout playback with zero underruns and zero dropped audio frames. Never trade fidelity or guest work for speed.
+
 Deliver a buildable C++ Windows x64 port of `SCPS_150.26` with build and launch instructions. Statically recompile EE code and link `ps2xRuntime` and `ps2xIOP`. Load the owner's `../my ps2 game.iso` or local extraction. Verify clean launch without the development checkout or a separate emulator. Keep the missing-disc diagnostic and CPU fallback. Exclude PCSX2, BIOS, profiling tools and captures from the release.
 
 Completion requires working menus, gameplay, cutscenes, audio, controller input, ordinary diary save and cold reload on the owner's PC. Check rendering, audio and timing against the PS2 reference. Preserve known inputs and resolve controller mismatches before comparing routes.
 
-- **Performance first.** Reject lost guest work, divergent outputs or unsafe saves. Defer enhancements, 4K and 120 FPS until representative workloads sustain original speed.
-- **P0 — Offline testing.** Start with [affected offline cases](notes/development-tools.md#offline-test-selection). Compare the changed code with the reference on identical inputs. Prove the path ran and a deliberate mismatch fails. Keep a small regression case for each new failure. Skip scene traversal for routine edits.
-- **P0 — Runtime checkpoint trial in parallel.** Target one costly, repeatable prefix. [Validate one restart boundary](notes/performance-research.md#checkpoint-decision) before expanding. If state cannot be restored exactly, use a smaller subsystem capture. The [short diary replay](notes/development-tools.md#replay-alignment) gates the long pier comparison only. Continue independent work while it is unresolved.
+- **Performance first during development.** Keep fast offline checks. Apply the [visual, audio and speed criteria](notes/gpu-acceleration.md#acceptance) to every optimized path. Report verified coverage, remaining differences and untested cases. A matching sample cannot establish game-wide parity. Keep enhancements separate from the original presentation.
+- **P0 — Make each iteration trustworthy.** Select tests by [changed behavior and dependencies](notes/development-tools.md#select-tests-by-changed-behavior). Rebuild the smallest valid target. Verify that the selected tests ran against the changed implementation and rejected a known bad input. Missing commands, stale executables and unexercised paths leave coverage open.
+- **P0 — Reuse work.** Prefer a focused test, then an ordered subsystem replay, then a [validated checkpoint](notes/performance-research.md#checkpoint-decision) or the shortest live comparison that answers the question. Retain the first divergence as a regression case. Use long routes for named gaps, integration and release checks.
+- **Build and test speed.** Isolate development artifacts from Release. [Benchmark old and new workflows](notes/development-tools.md#benchmark-development-turnaround) on matched changes and coverage. Report first verdict, full verification and game speed separately. Preserve cold starts, all required suites and ordinary save and reload.
 - **P0 — Native VU1.** Keep the translation and runtime. Rank [whole operations](notes/performance-research.md#whole-operation-test) by caller, inputs and first consumer. Test C++ packet generation offline. Vectorize independent work. Bypass packets only for a proven draw-only pass. Compile safe spans for live state. Retain interpreter fallback.
 - **P0 in parallel — CPU.** Test the largest recoverable delay outside VU1. Keep the [clock shortcut](notes/performance-research.md#fresh-runner-ferry) off by default. Counts alone cannot justify it.
 - **Multicore execution** — Keep one authority for guest time and event order. Separate simulation from presentation. Give existing workers independent batches with stable inputs, bounded queues and ordered results. Start early and wait at the first dependency. See the [native PC design](notes/performance-research.md#native-pc-multicore-design).
@@ -70,13 +73,15 @@ Use these ownership labels in assignments and handoffs. A single agent may switc
 
 ### Parallel performance work
 
-After explicit resume use a coordinator and three parallel workers when available. The coordinator owns [test selection](notes/development-tools.md#offline-test-selection), shared integration and the single live timing slot. Start the three tasks below together. Without workers keep the same priorities locally.
+After explicit resume use a coordinator and three parallel workers when available. For workflow acceleration, the coordinator records the unchanged baseline first, owns shared integration, serializes measurements and publishes the [comparison table](notes/development-tools.md#benchmark-development-turnaround). Assign separate files and output trees. Without workers use the same order locally.
 
 | Worker | Owns | First deliverable |
 | --- | --- | --- |
-| CPU and EE | Scheduler, IPU, [dispatch](notes/development-tools.md#dispatch-coverage) and hot thread | Reproduce the first ferry work mismatch offline. Separate running time from waits and rank recoverable ms/field. |
-| Native VU1 | [Whole-operation fixtures](notes/performance-research.md#representative-vu1-cases) | Exercise reference, candidate and forced fallback. Check live state, cycle budget, packets and next consumer. Include misses in costs. |
-| Checkpoints and graphics | Restart boundary, ordered GS state, input and audio | Identify the cheapest safe boundary and stage a restore comparison plus incompatible-state rejection. Check the [first consumer](notes/gpu-acceleration.md#native-geometry-trial). Report missing state before requesting a live capture. |
+| Test selection and coverage | Affected callers, harnesses, execution records | Verify commands exist, changed code ran and negative controls fail for the intended reason. Compare selected checks with the full required set. |
+| Replay and checkpoints | Deterministic fixtures, state boundaries, input and outputs | Capture a costly behavior. Match a trusted reference offline, verify a second subsystem and isolate missing state before expanding. |
+| Builds and reuse | Dependency tracking, generated outputs, incremental compile and link | Measure clean, no-op, implementation and shared-input edits. Prove correct invalidation and recovery after restart. |
+
+Once the workflow is verified, reassign workers to the largest measured CPU or EE delay, [native VU1 operations](notes/performance-research.md#representative-vu1-cases) and [graphics dependencies](notes/gpu-acceleration.md#ordered-trace-experiment). Use the latest evidence to choose tasks. Avoid repeating completed investigations.
 
 Assign each question once. Reuse a worker with only changed inputs, constraints and next check. Start independent workers with fresh context when supported. Send a [self-contained brief](notes/development-tools.md#compact-worker-briefs). Inherit history only if essential context cannot be supplied reliably. Workers use separate outputs and return one finding, evidence locator, limit and next action. Default to a few lines, at most 150 words for routine reports. Surface blockers immediately and preserve safety details.
 
@@ -95,12 +100,12 @@ Reuse a blocker answer only while revision, failure and assumptions match. For a
 ## Tools and project workflow
 
 - Use [source and binary tools](notes/development-tools.md#source-and-binary-lookups) where available. Verify hashes before reusing addresses. Match active patches to indexed sources. Trace callers and check focused behavior.
-- Prefer Context Mode and ProjectMem when connected. Run `pjm brief` once at the port root on resume. On this PC use [the registered port](ANTIGRAVITY.md#project-memory) for MCP writes. If unavailable, use local search and the handoff. Do not edit generated memory logs. Keep secrets and raw logs out. Return only decisive counters, the first mismatch and a locator.
+- Prefer Context Mode and ProjectMem when connected. Run `pjm brief` once at the port root on resume. On this PC use `ps2-windows-port` for MCP writes. If unavailable, use local search and the handoff. Do not edit generated memory logs. Keep secrets and raw logs out. Return only decisive counters, the first mismatch and a locator.
 - Within current authorization, the coordinator verifies account, commit identity and remote for private [veyvern/boku2-windows-port](https://github.com/veyvern/boku2-windows-port). Use `veyvern` or the authorized `heavenlytalisman` milestone account. Stage explicit project-owned paths and commit and push reviewed changes in small verified units. Keep disc data, firmware, saves, credentials and generated evidence local.
 
 ## Shared checkout and replay coordination
 
-- One owner across sessions for timed native and PCSX2 runs. Check queued comparisons and watchers first. Keep heavy builds off the machine during timing. Combine compatible diagnostics after agreeing on fields, clocks, files and overhead. Peers can analyze earlier output and stage the next test.
+- Use one timing owner across sessions for workflow, native and PCSX2 benchmarks. Check queued jobs first. Keep competing builds and heavy tests off the machine during measurement. Include the normal build in an edit-to-verdict measurement. Independent correctness tests may run concurrently on isolated inputs and outputs.
 - Demonstrate the regression on control and fix. Before integration run affected checks and [all five matching Release IOP suites](notes/development-tools.md#build-and-regression-checks). Follow [patch order](notes/native-startup.md) and name the predecessor. For docs verify links, commands and claims without game replays.
 - Use a fresh copy of the same `mc0.ps2` beside each verified ELF. Preserve the original and verify the open. Align input by guest poll. Verify the expected scene after ordinary cold reload.
 - Count nested work once, mark unexplained time and distinguish running, ready and waiting. Missing required captures leave a comparison incomplete.

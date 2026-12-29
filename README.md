@@ -125,7 +125,7 @@ Source snapshot checked with Tokless and CodeGraph: [`a25c97a`](https://github.c
 
 ### Next milestones
 
-1. [Run affected tests offline](notes/development-tools.md#offline-test-selection) and [validate a runtime checkpoint](notes/performance-research.md#checkpoint-decision) for one expensive route. Require repeatable inputs, field parity and audio before comparing pier performance.
+1. [Measure the development workflow](notes/development-tools.md#benchmark-development-turnaround) from edit to verified result. Reuse compatible builds, run [affected checks](notes/development-tools.md#offline-test-selection) and [validate restart points](notes/performance-research.md#checkpoint-decision) for recurring workload costs.
 2. Measure native VU1 and CPU changes on matched gameplay and ferry workloads. Confirm gains in both orders with matching output.
 3. Verify sustained movement, interactions, ordinary diary save and cold reload on an isolated card. Compare against PCSX2 and verify a clean Windows launch.
 

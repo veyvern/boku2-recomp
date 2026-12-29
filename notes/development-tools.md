@@ -126,6 +126,37 @@ for pc, calls, cycles in stats:
 
 </details>
 
+## Edit and verification workflow
+
+Use this cycle for translator, runtime, renderer, audio, input, save, tooling and build changes. Reuse the current scripts and manifests. The steps below describe what to implement and verify. A listed capability still needs evidence on the active revision.
+
+1. **Define the comparison.** Pin the starting tree, exact edit, toolchain, input and expected result. Record the old procedure before replacing it. Choose an invariant, a known regression and the first downstream consumer that could see a difference.
+2. **Select and build.** Map changed paths and generated outputs to consumers using the [table below](#select-tests-by-changed-behavior). Include staged, unstaged, new and deleted inputs, active patches and local overlays. Use the [smallest valid build](#when-the-build-itself-becomes-slow). A clean Git diff alone cannot identify an ignored runner.
+3. **Verify coverage.** Match the expected test IDs to actual completions. Record input and executable identities, effective options and proof that the edited branch or fallback executed. Compare with the known-good implementation on identical inputs. Inject an isolated fault and require the expected failure. A stale binary, zero cases, partial selection, wrong failure or absent artifact cannot pass.
+4. **Reuse the shortest reproducer.** Start with isolated cases. When behavior crosses a boundary, capture initial state, ordered commands, timing and expected outputs through the next consumer. Replay offline twice. If setup dominates, trial reuse in one process only after reset matches cold results in both orders, including A→B→A. Discard a shortcut if state leaks. Use [runtime checkpoints](performance-research.md#checkpoint-decision) only for compatible state.
+5. **Escalate and retain.** Reserve live traversal for a named coverage gap or acceptance. Collect compatible diagnostic cases in one pass. Minimize new failures and retain a stable regression. Keep clean Release performance runs separate from capture. Record the coverage, first mismatch, time and artifact path in the existing result and summarize the decision in the handoff.
+
+### Benchmark development turnaround
+
+The coordinator measures each change separately, then the combined workflow. Compare A (previous procedure) and B (candidate) using identical revision, edit, starting cache conditions, workload endpoints, checks, hardware and power mode. Use isolated equivalent build trees. Never clear the working cache to manufacture a cold baseline.
+
+If automation is broken, time the working manual procedure for the same checks and label that baseline. A fast failure to launch earns no speedup. Save the sample times, commands, hashes, expected and completed test IDs, exit status and coverage evidence in a fresh local run directory. Share one summary table and link the raw evidence from the handoff.
+
+| Paired experiment | Evidence required |
+| --- | --- |
+| Clean build, warm no-op, one implementation edit, shared header or generator edit | Record each separately. Count generated and rebuilt units, cache hits, relinks and consumer output identity. Repeat a warm edit after reopening the checkout. |
+| Focused and shared changes in at least two subsystems | Compare against the trusted full set on passing and deliberately broken inputs. Record skipped work, missing checks and escaped failures. Include a stale executable test. |
+| Repeated live approach versus replay or restore | Hold guest inputs, event boundaries and observed outputs fixed. Include capture, restore, validation, warm-up and invalidations. A smaller test earns a separate screening time. |
+| End-to-end acceptance | Run the same required Release checks. Include failures, retries, queue time and mandatory live runs. Report one-time setup and expected reuse count. |
+
+Use wall time from applying the edit to the first correct actionable verdict, then to complete verification. Break out queue, generation, compile, link, setup, execution and comparison. Avoid summing overlapping phases. Separate failures from successes and cold from warm. Alternate A/B then B/A for a first comparison. Repeat cheap cases, report raw samples, count, median and range. Label one-off observations provisional. Repeat noisy results before adoption. [Interleaving](https://google.github.io/benchmark/user_guide.html) reduces order bias.
+
+| Edit and test scope | Cache state and runs | First verdict A → B | Complete A → B | Speedup and seconds saved | Coverage, parity, misses and evidence |
+| --- | --- | --- | --- | --- | --- |
+| Fill from measured runs | Cold or warm, sample count | Median seconds, range | Median seconds, range | Per comparable endpoint | Include the first mismatch or reason a result is incomplete |
+
+Compute speedup as `median(A) / median(B)` separately for each equivalent endpoint. For a repeated workload also compare actual totals including one-time costs. Mark unequal coverage or a broken baseline **incomparable**. Keep a change only if the improvement survives both orders and exceeds observed variation, with no lost checks or new regressions. Never multiply stage gains. Report guest throughput separately.
+
 ## Select tests by changed behavior
 
 Aim for one useful verdict within 60 seconds of a routine edit. Reuse matching artifacts, then run the smallest affected check. Time edit to first decision, including build and analysis. Record slow stages separately. A timeout or an unexercised change is inconclusive. Keep [integration checks](../AGENTS.md#shared-checkout-and-replay-coordination) intact.
@@ -136,8 +167,11 @@ Aim for one useful verdict within 60 seconds of a routine edit. Reuse matching a
 | Native packet generation or draw before VU1 | [Shared pier case](#shared-pier-case), [guarded pass](gpu-acceleration.md#native-geometry-trial), next consumer and rejection tests | Verify real admissions, output and improved guest time on two workloads |
 | VU1 | [Captured cases](performance-research.md#representative-vu1-cases) including budget splits and fallback | Confirm real admissions, output and speed on the shortest representative route |
 | Arithmetic or floating-point flags | Isolate the [changed kernel](performance-research.md#floating-point-changes), verify edge cases and check the next reference call | After exact state and packet checks, confirm real coverage, rendering, audio and guest time |
-| Scheduling or I/O | Compare event order and first differing deadline on retained inputs | Check timing, audio, input and transitions on the affected route |
-| Input or capture timing | [Short replay](#replay-alignment) plus a deliberately shifted event | Extend only after both controller buffers, guest phase and output agree |
+| Scheduling, DMA or I/O | Compare event order, FIFO state, deadlines and the next consumer on retained inputs | Check timing, audio, input and transitions on the affected route |
+| Audio or movie | Replay a bounded decode or mixer input. Compare sample count, PCM, timestamps and cursor state | Verify continuous playback, sync and transitions |
+| Input or capture timing | Replay guest polls and a deliberately shifted event. Use [short replay](#replay-alignment) when the route is affected | Extend only after both controller buffers, guest phase and output agree |
+| Test harness, tooling or build rules | Check good, broken, missing and stale inputs, no-op reuse and dependency invalidation | Run the affected integration checks if generated output or behavior changes |
+| Documentation only | Verify links, commands, evidence and consistency with the latest handoff | No gameplay run |
 | GS or Vulkan | [Ordered CPU replay](gpu-acceleration.md#ordered-trace-experiment) and the changed renderer on identical inputs | Check display, synchronization and guest time under real load |
 | Progression or persistence | [Verified starting state](#gameplay-checkpoints) and a bounded input sequence | Verify the new interaction or a real save and cold reload |
 
@@ -147,14 +181,26 @@ Record the starting identity, inputs, behaviors exercised, first mismatch or mis
 
 ### Offline test selection
 
-**First implementation task on resume.** Use the table above to select existing checks from the changed paths and affected callers. Start with one repeatable offline command per affected subsystem. For shared headers, timing changes or uncertain dependencies, expand to all affected consumers. Show the selected checks and any uncovered path. A missing case, stale binary or zero executions leaves that path unverified. Use [CTest selection](https://cmake.org/cmake/help/latest/manual/ctest.1.html#cmdoption-ctest-tests-from-file) only where tests are already registered.
+Use `tests/select-tests/select_tests.py` for candidate selection. Expand uncertain dependencies to all affected consumers and keep [mandatory regressions](#build-and-regression-checks). These commands print selections only.
+
+```powershell
+$selector = 'tests/select-tests/select_tests.py'
+python.exe -B $selector --self-test
+if ($LASTEXITCODE) { throw 'Selection rules failed' }
+python.exe -B $selector ee-entry-seeds.csv patches/ps2recomp-gs-multi-tri-batch.patch --json
+if ($LASTEXITCODE) { throw 'Selection failed' }
+```
+
+**Observed 28 December, issue 0028.** Seven mapping scenarios passed, but the example selected missing `checkpoint_trial.py` and `check-dispatch-coverage.py` commands. Resolve each to a verified entry point or report it unavailable. Distinguish runnable offline commands, live work reserved for the coordinator and manual instructions. Add checks for missing, stale, zero and partial executions. The existing checkpoint self-test covers synthetic state only.
+
+For registered tests, compare discovery in the matching configuration with requested and completed names. [CTest](https://cmake.org/cmake/help/v3.31/manual/ctest.1.html) ignores unknown names in `--tests-from-file`. Use `--no-tests=error` for required runs and check every required result, including skipped or disabled tests.
 
 1. **Replay identical inputs.** Run the known-good implementation and candidate on separate copies. Compare returned state, writes, cycles, ordered effects and the next consumer. Check fallback at rejection boundaries. Require a deliberately corrupted result to fail for the intended reason. Record which changed branch actually ran.
 2. **Start with retained evidence.** Under `local/whole-vu-operation/`, `vu-agent/runtime-whole/trace-boundary-a.log` records exact exit, next interpreter call and forced fallback. Use `ee-agent/ipu-bulk-scratch/ferry-guest-cycle-offsets.json` to isolate the first deadline difference. From the port root, `local/gpu-coherence/cpu-ordered-replay-result.log` records 18 commands, exact 4 MiB VRAM and rejection of a missing CLUT reload. Rebuild only the affected harness if its inputs changed. Rereading a log alone cannot validate a new implementation.
 3. **Keep cases small.** Cluster by executed paths, guest events and cost, following [SimPoint](https://cseweb.ucsd.edu/~calder/simpoint/). Keep a fast example for each behavior, a heavy case and every unique regression. Preserve rare fallbacks even if their timing weight is small. Use [coverage-guided input reduction](https://llvm.org/docs/LibFuzzer.html#options) on isolated components when coverage stalls. For stateful input or save logic, generate [bounded action sequences](https://hypothesis.readthedocs.io/en/latest/stateful.html) on disposable copies. Keep the shortest reproducer.
 4. **Escalate for a named gap.** Use a [verified restart boundary](performance-research.md#checkpoint-decision) or shortest live route for interactions that need multiple subsystems. Keep full progression for milestone and release checks. Never infer game speed from a kernel timer or waive integration checks.
 
-**Planning targets.** Aim for 1–5 s per focused check, 5–30 s per offline subsystem, under 60 s for a combined screen and 1–3 min for a short native comparison where feasible. These targets are unverified. Record actual build, queue, setup, check and analysis times. Compare equivalent coverage before reporting a turnaround gain.
+**Planning targets.** Aim for 1–5 s for a focused check and a useful first verdict within 60 s of a routine edit. Try 1–3 min for a suitably short native comparison. These are targets, never reasons to skip coverage. Use the [paired benchmark](#benchmark-development-turnaround) to establish actual savings.
 
 ### When to play
 
@@ -207,7 +253,7 @@ The action model draws on [Eidos-Montréal](https://www.eidosmontreal.com/news/a
 
 ### Replay alignment
 
-**Before a long pier comparison**, check the latest handoff. Continue offline cases and independent checkpoint work while this is unresolved. The 22 December control `pad-short-off-a` failed the diary prompt image check during a fade. Under `local/whole-vu-operation/coordinator/`, reuse `run-diary-short.py`, the pinned binary and `diary-pad-deterministic/pad-prefix-a.tape` if their hashes match. The existing 20-field wait did not establish a stable image. Preserve the failed control. The tape has 31 entries and playback remains unverified at this checkpoint.
+**Alignment example, 26 December.** The failed diary control `pad-short-off-a` captured a fade. After fixing the observation rule, `pad-short-off-b` and `pad-short-off-c` matched over 3,755 VBlanks and both diary images. `pad-short-on-b` passed the comparator against both. Reuse those controls only when inputs, build and settings match. Recheck if the route changes or drift returns. This evidence covers the short prefix. Ordinary save and cold reload require their own test.
 
 1. **Separate observation from input.** In the short diagnostic, define a stable, fully lit prompt using the reference before comparing arms. Look after release poll 1116 and before press 1462 on this tape. Require the same scene, transition and field parity at capture. Use one preselected frame rule for both arms. Keep the RMS limit of 3. If the marker is missing or late, fail with the field and poll. Never delay an input edge, choose the closest picture or loosen the threshold.
 2. **Establish repeatability cheaply.** When inputs or capture logic change or controls disagree, compare two short control traces first. Reuse a valid matching control. Inspect the first differing VBlank for both PADMAN reports, sequences, scene and GS CSR parity. For OFF versus ON run `python -B local/whole-vu-operation/gpu-agent/diary-short/check.py compare <off-dir> <on-dir> <tape>` with real paths. Verify through diary exit. A successful wrapper or synthetic check alone cannot clear this step.
@@ -423,6 +469,10 @@ if ($LASTEXITCODE -ne 0) { throw "Runner build failed with exit code $LASTEXITCO
 The candidate's `prepare.py --stage` requires empty destinations. Its `build.cmd` also runs configuration. Neither is the normal resume command. Avoid cleaning, switching generators in place, restaging the source or forcing timestamps to make a build appear current. Reconfigure deliberately for changed build inputs. Recheck the executable hash, [five matching IOP tests](#build-and-regression-checks) and affected parity tests before timing. Preserve the clean runner before applying diagnostic overlays. If the watcher already owns those steps, let it finish them.
 
 ### When the build itself becomes slow
+
+**Development and Release.** Keep the verified Release tree intact. In a separate development output directory, compile a small harness against the actual edited runtime objects. Keep ABI, guest arithmetic, configuration macros and fixture identity consistent. Trial per-file compilation or a separate non-LTCG harness only where measured costs justify it. Compare against Release for correctness and use the production build for game-speed decisions. MSVC [link-time code generation](https://learn.microsoft.com/en-us/cpp/build/reference/ltcg-link-time-code-generation) is incompatible with ordinary incremental linking.
+
+**Reuse across sessions.** Inspect the compiler dependency records, including generated headers. [Ninja supports MSVC include tracking](https://ninja-build.org/manual.html) where already in use. Key reusable outputs by all effective inputs, generation and patch order, compiler and SDK versions, configuration, flags, architecture and relevant environment. Record the linked objects and executable digest. Follow the [declared-input model](https://bazel.build/remote/caching) with local storage. Keep private artifacts on this PC. Invalidate affected consumers on a mismatch and avoid stale fallback. Test a one-file change, transitive header change, unchanged regeneration, stale object and restart before relying on reuse.
 
 **Keep the build incremental.** The retained `fresh-runner-build/CMakeCache.txt` enables [CMake unity builds](https://cmake.org/cmake/help/latest/prop_tgt/UNITY_BUILD.html) with a batch size of 32 for the runner. This combines C++ files for compilation and has no dependency on the Unity game engine. An edit can rebuild the containing batch.
 
