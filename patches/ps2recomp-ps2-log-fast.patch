@@ -1,0 +1,77 @@
+diff --git a/ps2xRuntime/include/ps2_log.h b/ps2xRuntime/include/ps2_log.h
+index bdc9ebd..58bd52f 100644
+--- a/ps2xRuntime/include/ps2_log.h
++++ b/ps2xRuntime/include/ps2_log.h
+@@ -163,35 +163,58 @@ inline int &depth()
+ }
+ // Tracing every generated function with a flush per line took ~90% of the EE thread,
+ // so the trace is opt-in: set PS2X_TRACE_CALLS=1 to write ps2_log.txt.
+-inline bool trace_calls_enabled()
++namespace detail
+ {
+-    static const bool enabled = []()
+-    {
+-        const char *value = std::getenv("PS2X_TRACE_CALLS");
+-        return value != nullptr && value[0] != '\0' && value[0] != '0';
+-    }();
+-    return enabled;
+-}
+-inline void log_entry(const char *name)
++inline const bool g_trace_calls_enabled = []() noexcept
++{
++    const char *value = std::getenv("PS2X_TRACE_CALLS");
++    return value != nullptr && value[0] != '\0' && value[0] != '0';
++}();
++
++#if defined(_MSC_VER)
++__declspec(noinline)
++#elif defined(__GNUC__) || defined(__clang__)
++__attribute__((noinline))
++#endif
++inline void log_entry_slow(const char *name)
+ {
+-    if (!trace_calls_enabled())
+-        return;
+     for (int i = 0; i < depth(); ++i)
+         log_stream() << '\t';
+     log_stream() << ">> " << name << " enter\n";
+     log_stream().flush();
+     depth()++;
+ }
+-inline void log_exit(const char *name)
++
++#if defined(_MSC_VER)
++__declspec(noinline)
++#elif defined(__GNUC__) || defined(__clang__)
++__attribute__((noinline))
++#endif
++inline void log_exit_slow(const char *name)
+ {
+-    if (!trace_calls_enabled())
+-        return;
+     depth()--;
+     for (int i = 0; i < depth(); ++i)
+         log_stream() << '\t';
+     log_stream() << "<< " << name << " exit\n";
+     log_stream().flush();
+ }
++}
++inline bool trace_calls_enabled()
++{
++    return detail::g_trace_calls_enabled;
++}
++inline void log_entry(const char *name)
++{
++    if (!detail::g_trace_calls_enabled) [[likely]]
++        return;
++    detail::log_entry_slow(name);
++}
++inline void log_exit(const char *name)
++{
++    if (!detail::g_trace_calls_enabled) [[likely]]
++        return;
++    detail::log_exit_slow(name);
++}
+ inline void print_saved_location()
+ {
+     if (trace_calls_enabled())

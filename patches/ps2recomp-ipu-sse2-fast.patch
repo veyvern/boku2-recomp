@@ -1,0 +1,459 @@
+diff --git a/ps2xRuntime/src/lib/ps2_ipu.cpp b/ps2xRuntime/src/lib/ps2_ipu.cpp
+index 231d642..6597ed2 100644
+--- a/ps2xRuntime/src/lib/ps2_ipu.cpp
++++ b/ps2xRuntime/src/lib/ps2_ipu.cpp
+@@ -5,6 +5,12 @@
+ #include <cstring>
+ #include <iostream>
+ #include <iterator>
++#if defined(_M_X64) || defined(__SSE2__)
++#include <emmintrin.h>
++#endif
++#if defined(_MSC_VER)
++#include <intrin.h>
++#endif
+ 
+ namespace
+ {
+@@ -174,7 +180,8 @@ namespace
+         std::array<ShortEntry, 512> cbp{};
+         std::array<ShortEntry, 1024> motion{};
+         std::array<ShortEntry, 64> mbType[4]{};
+-        double cosine[8][8]{};
++        alignas(16) double cosine[8][8]{};
++        alignas(16) double cosineT[8][8]{};
+ 
+         Tables()
+         {
+@@ -226,7 +233,9 @@ namespace
+                 for (int u = 0; u < 8; ++u)
+                 {
+                     const double scale = u == 0 ? std::sqrt(0.5) : 1.0;
+-                    cosine[x][u] = scale * std::cos((2.0 * x + 1.0) * u * 3.14159265358979323846 / 16.0);
++                    const double val = scale * std::cos((2.0 * x + 1.0) * u * 3.14159265358979323846 / 16.0);
++                    cosine[x][u] = val;
++                    cosineT[u][x] = val;
+                 }
+             }
+         }
+@@ -557,21 +566,34 @@ uint32_t Ps2Ipu::peekBits(uint32_t count)
+         return 0u;
+     if (!ensureBits(count))
+         throw NeedInput{};
++    const size_t firstByte = m_bitPos >> 3u;
++    const size_t fifoSize = m_fifo.size();
++    if (firstByte + 8u <= fifoSize)
++    {
++        uint64_t raw = 0;
++        std::memcpy(&raw, m_fifo.data() + firstByte, 8u);
++#if defined(_MSC_VER)
++        const uint64_t window = _byteswap_uint64(raw);
++#else
++        const uint64_t window = __builtin_bswap64(raw);
++#endif
++        const uint32_t shift = 64u - (m_bitPos & 7u) - count;
++        return static_cast<uint32_t>((window >> shift) & ((1ull << count) - 1ull));
++    }
+     uint64_t window = 0;
+-    const uint32_t firstByte = m_bitPos / 8u;
+     for (uint32_t i = 0; i < 5u; ++i)
+     {
+         const size_t index = firstByte + i;
+-        window = (window << 8u) | (index < m_fifo.size() ? m_fifo[index] : 0u);
++        window = (window << 8u) | (index < fifoSize ? m_fifo[index] : 0u);
+     }
+-    const uint32_t shift = 40u - (m_bitPos % 8u) - count;
++    const uint32_t shift = 40u - (m_bitPos & 7u) - count;
+     return static_cast<uint32_t>((window >> shift) & ((1ull << count) - 1ull));
+ }
+ 
+ uint32_t Ps2Ipu::getBits(uint32_t count)
+ {
+     const uint32_t value = peekBits(count);
+-    skipBits(count);
++    m_bitPos += count;
+     return value;
+ }
+ 
+@@ -816,17 +838,17 @@ bool Ps2Ipu::decodeNonIntraBlock(int16_t *block)
+             switch (entry.kind)
+             {
+             case DctKind::EndOfBlock:
+-                skipBits(entry.length);
++                m_bitPos += entry.length;
+                 if (!mpeg1 && (sum & 1) == 0)
+                     block[63] ^= 1;
+                 return true;
+             case DctKind::RunLevel:
+-                skipBits(entry.length);
++                m_bitPos += entry.length;
+                 run = entry.run;
+                 level = getBits(1) != 0u ? -static_cast<int>(entry.level) : entry.level;
+                 break;
+             case DctKind::Escape:
+-                skipBits(entry.length);
++                m_bitPos += entry.length;
+                 run = static_cast<int>(getBits(6));
+                 if (mpeg1)
+                 {
+@@ -995,17 +1017,17 @@ bool Ps2Ipu::decodeIntraBlock(int component, int16_t *block)
+         switch (entry.kind)
+         {
+         case DctKind::EndOfBlock:
+-            skipBits(entry.length);
++            m_bitPos += entry.length;
+             if (!mpeg1 && (sum & 1) == 0)
+                 block[63] ^= 1; // MPEG-2 mismatch control
+             return true;
+         case DctKind::RunLevel:
+-            skipBits(entry.length);
++            m_bitPos += entry.length;
+             run = entry.run;
+             level = getBits(1) != 0u ? -static_cast<int>(entry.level) : entry.level;
+             break;
+         case DctKind::Escape:
+-            skipBits(entry.length);
++            m_bitPos += entry.length;
+             run = static_cast<int>(getBits(6));
+             if (mpeg1)
+             {
+@@ -1040,11 +1062,53 @@ bool Ps2Ipu::decodeIntraBlock(int component, int16_t *block)
+     }
+ }
+ 
++#if defined(_M_X64) || defined(__SSE2__)
++static inline __m128i floorPdToEpi32(__m128d v)
++{
++    const __m128i t = _mm_cvttpd_epi32(v);
++    const __m128d td = _mm_cvtepi32_pd(t);
++    const __m128i adj = _mm_shuffle_epi32(_mm_castpd_si128(_mm_cmpgt_pd(td, v)), _MM_SHUFFLE(3, 2, 2, 0));
++    return _mm_add_epi32(t, adj);
++}
++#endif
++
+ static int inverseDctRows(const int16_t *coefficients, double (&rows)[8][8], int (&live)[8])
+ {
+     // Most coded rows are all zero and contribute exactly nothing, so only the others are transformed and summed.
+-    const auto &c = tables().cosine;
+     int count = 0;
++#if defined(_M_X64) || defined(__SSE2__)
++    const auto &cT = tables().cosineT;
++    for (int y = 0; y < 8; ++y)
++    {
++        const int16_t *row = coefficients + y * 8;
++        uint64_t r0 = 0, r1 = 0;
++        std::memcpy(&r0, row, 8);
++        std::memcpy(&r1, row + 4, 8);
++        if ((r0 | r1) == 0u)
++            continue;
++        live[count++] = y;
++        __m128d a0 = _mm_setzero_pd();
++        __m128d a1 = _mm_setzero_pd();
++        __m128d a2 = _mm_setzero_pd();
++        __m128d a3 = _mm_setzero_pd();
++        for (int u = 0; u < 8; ++u)
++        {
++            const int16_t coeff = row[u];
++            if (coeff == 0)
++                continue;
++            const __m128d rv = _mm_set1_pd(static_cast<double>(coeff));
++            a0 = _mm_add_pd(a0, _mm_mul_pd(_mm_load_pd(&cT[u][0]), rv));
++            a1 = _mm_add_pd(a1, _mm_mul_pd(_mm_load_pd(&cT[u][2]), rv));
++            a2 = _mm_add_pd(a2, _mm_mul_pd(_mm_load_pd(&cT[u][4]), rv));
++            a3 = _mm_add_pd(a3, _mm_mul_pd(_mm_load_pd(&cT[u][6]), rv));
++        }
++        _mm_store_pd(&rows[y][0], a0);
++        _mm_store_pd(&rows[y][2], a1);
++        _mm_store_pd(&rows[y][4], a2);
++        _mm_store_pd(&rows[y][6], a3);
++    }
++#else
++    const auto &c = tables().cosine;
+     for (int y = 0; y < 8; ++y)
+     {
+         const int16_t *row = coefficients + y * 8;
+@@ -1059,25 +1123,72 @@ static int inverseDctRows(const int16_t *coefficients, double (&rows)[8][8], int
+             rows[y][x] = value;
+         }
+     }
++#endif
+     return count;
+ }
+ 
+ void Ps2Ipu::inverseDctSigned(const int16_t *coefficients, int16_t *destination, int stride, bool intra) const
+ {
+     // Intra blocks are pixels (0..255); residuals saturate to the 9-bit range motion compensation adds.
+-    uint8_t pixels[64];
+     if (intra)
+     {
++        uint8_t pixels[64];
+         inverseDct(coefficients, pixels, 8);
++#if defined(_M_X64) || defined(__SSE2__)
++        const __m128i zero = _mm_setzero_si128();
++        for (int y = 0; y < 8; ++y)
++        {
++            const __m128i p8 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(pixels + y * 8));
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(destination + y * stride), _mm_unpacklo_epi8(p8, zero));
++        }
++#else
+         for (int y = 0; y < 8; ++y)
+             for (int x = 0; x < 8; ++x)
+                 destination[y * stride + x] = pixels[y * 8 + x];
++#endif
+         return;
+     }
+-    double rows[8][8];
++    alignas(16) double rows[8][8];
+     int live[8];
+     const int liveRows = inverseDctRows(coefficients, rows, live);
++    if (liveRows == 0)
++    {
++        for (int y = 0; y < 8; ++y)
++            std::memset(destination + y * stride, 0, 8u * sizeof(int16_t));
++        return;
++    }
+     const auto &c = tables().cosine;
++#if defined(_M_X64) || defined(__SSE2__)
++    const __m128d quarter = _mm_set1_pd(0.25);
++    const __m128d half = _mm_set1_pd(0.5);
++    const __m128i minVal = _mm_set1_epi16(-256);
++    const __m128i maxVal = _mm_set1_epi16(255);
++    for (int y = 0; y < 8; ++y)
++    {
++        __m128d a0 = _mm_setzero_pd();
++        __m128d a1 = _mm_setzero_pd();
++        __m128d a2 = _mm_setzero_pd();
++        __m128d a3 = _mm_setzero_pd();
++        for (int i = 0; i < liveRows; ++i)
++        {
++            const int ly = live[i];
++            const __m128d cy = _mm_set1_pd(c[y][ly]);
++            a0 = _mm_add_pd(a0, _mm_mul_pd(cy, _mm_load_pd(&rows[ly][0])));
++            a1 = _mm_add_pd(a1, _mm_mul_pd(cy, _mm_load_pd(&rows[ly][2])));
++            a2 = _mm_add_pd(a2, _mm_mul_pd(cy, _mm_load_pd(&rows[ly][4])));
++            a3 = _mm_add_pd(a3, _mm_mul_pd(cy, _mm_load_pd(&rows[ly][6])));
++        }
++        const __m128i i01 = floorPdToEpi32(_mm_add_pd(_mm_mul_pd(a0, quarter), half));
++        const __m128i i23 = floorPdToEpi32(_mm_add_pd(_mm_mul_pd(a1, quarter), half));
++        const __m128i i45 = floorPdToEpi32(_mm_add_pd(_mm_mul_pd(a2, quarter), half));
++        const __m128i i67 = floorPdToEpi32(_mm_add_pd(_mm_mul_pd(a3, quarter), half));
++        const __m128i i03 = _mm_unpacklo_epi64(i01, i23);
++        const __m128i i47 = _mm_unpacklo_epi64(i45, i67);
++        const __m128i packed = _mm_packs_epi32(i03, i47);
++        const __m128i clamped = _mm_min_epi16(_mm_max_epi16(packed, minVal), maxVal);
++        _mm_storeu_si128(reinterpret_cast<__m128i *>(destination + y * stride), clamped);
++    }
++#else
+     for (int x = 0; x < 8; ++x)
+         for (int y = 0; y < 8; ++y)
+         {
+@@ -1086,15 +1197,51 @@ void Ps2Ipu::inverseDctSigned(const int16_t *coefficients, int16_t *destination,
+                 value += c[y][live[i]] * rows[live[i]][x];
+             destination[y * stride + x] = static_cast<int16_t>(std::clamp(static_cast<int>(std::floor(value / 4.0 + 0.5)), -256, 255));
+         }
++#endif
+ }
+ 
+ 
+ void Ps2Ipu::inverseDct(const int16_t *coefficients, uint8_t *destination, int stride) const
+ {
+-    double rows[8][8];
++    alignas(16) double rows[8][8];
+     int live[8];
+     const int liveRows = inverseDctRows(coefficients, rows, live);
++    if (liveRows == 0)
++    {
++        for (int y = 0; y < 8; ++y)
++            std::memset(destination + y * stride, 0, 8u);
++        return;
++    }
+     const auto &c = tables().cosine;
++#if defined(_M_X64) || defined(__SSE2__)
++    const __m128d quarter = _mm_set1_pd(0.25);
++    const __m128d half = _mm_set1_pd(0.5);
++    for (int y = 0; y < 8; ++y)
++    {
++        __m128d a0 = _mm_setzero_pd();
++        __m128d a1 = _mm_setzero_pd();
++        __m128d a2 = _mm_setzero_pd();
++        __m128d a3 = _mm_setzero_pd();
++        for (int i = 0; i < liveRows; ++i)
++        {
++            const int ly = live[i];
++            const __m128d cy = _mm_set1_pd(c[y][ly]);
++            a0 = _mm_add_pd(a0, _mm_mul_pd(cy, _mm_load_pd(&rows[ly][0])));
++            a1 = _mm_add_pd(a1, _mm_mul_pd(cy, _mm_load_pd(&rows[ly][2])));
++            a2 = _mm_add_pd(a2, _mm_mul_pd(cy, _mm_load_pd(&rows[ly][4])));
++            a3 = _mm_add_pd(a3, _mm_mul_pd(cy, _mm_load_pd(&rows[ly][6])));
++        }
++        const __m128i i01 = floorPdToEpi32(_mm_add_pd(_mm_mul_pd(a0, quarter), half));
++        const __m128i i23 = floorPdToEpi32(_mm_add_pd(_mm_mul_pd(a1, quarter), half));
++        const __m128i i45 = floorPdToEpi32(_mm_add_pd(_mm_mul_pd(a2, quarter), half));
++        const __m128i i67 = floorPdToEpi32(_mm_add_pd(_mm_mul_pd(a3, quarter), half));
++        const __m128i i03 = _mm_unpacklo_epi64(i01, i23);
++        const __m128i i47 = _mm_unpacklo_epi64(i45, i67);
++        const __m128i p16 = _mm_packs_epi32(i03, i47);
++        const __m128i p8 = _mm_packus_epi16(p16, p16);
++        _mm_storel_epi64(reinterpret_cast<__m128i *>(destination + y * stride), p8);
++    }
++#else
+     for (int x = 0; x < 8; ++x)
+     {
+         for (int y = 0; y < 8; ++y)
+@@ -1105,13 +1252,147 @@ void Ps2Ipu::inverseDct(const int16_t *coefficients, uint8_t *destination, int s
+             destination[y * stride + x] = clampByte(static_cast<int>(std::floor(value / 4.0 + 0.5)));
+         }
+     }
++#endif
+ }
+ 
+ void Ps2Ipu::emitMacroblock(const uint8_t *luma, const uint8_t *cb, const uint8_t *cr, bool rgb16, bool dither)
+ {
+     static constexpr int kDither[4][4] = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}};
+-    uint8_t pixels[1024];
+-    uint8_t *out = pixels;
++    const size_t outBytes = rgb16 ? 512u : 1024u;
++    const size_t oldSize = m_output.size();
++    m_output.resize(oldSize + outBytes);
++    uint8_t *out = m_output.data() + oldSize;
++
++#if defined(_M_X64) || defined(__SSE2__)
++    const __m128i zero = _mm_setzero_si128();
++    const __m128i k16 = _mm_set1_epi16(16);
++    const __m128i k128 = _mm_set1_epi16(128);
++    const __m128i kLumCoeff = _mm_set_epi16(0, 0x95, 0, 0x95, 0, 0x95, 0, 0x95);
++    const __m128i kRCoeff = _mm_set_epi16(0xCC, 0, 0xCC, 0, 0xCC, 0, 0xCC, 0);
++    const __m128i kGCoeff = _mm_set_epi16(-0x68, -0x32, -0x68, -0x32, -0x68, -0x32, -0x68, -0x32);
++    const __m128i kBCoeff = _mm_set_epi16(0, 0x102, 0, 0x102, 0, 0x102, 0, 0x102);
++    const bool hasThresholds = (m_threshold0 != 0u) || (m_threshold1 != 0u);
++    const __m128i kAlphaDefault = _mm_set1_epi8(static_cast<char>(0x80));
++    const __m128i kTh0 = _mm_set1_epi16(static_cast<int16_t>(std::min<uint32_t>(m_threshold0, 256u)));
++    const __m128i kTh1 = _mm_set1_epi16(static_cast<int16_t>(std::min<uint32_t>(m_threshold1, 256u)));
++    const __m128i kA40 = _mm_set1_epi16(0x40);
++    const __m128i kA80 = _mm_set1_epi16(0x80);
++
++    for (int cy = 0; cy < 8; ++cy)
++    {
++        const __m128i cb8 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(cb + cy * 8));
++        const __m128i cr8 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(cr + cy * 8));
++        const __m128i u16 = _mm_sub_epi16(_mm_unpacklo_epi8(cb8, zero), k128);
++        const __m128i v16 = _mm_sub_epi16(_mm_unpacklo_epi8(cr8, zero), k128);
++        const __m128i uvLo = _mm_unpacklo_epi16(u16, v16);
++        const __m128i uvHi = _mm_unpackhi_epi16(u16, v16);
++
++        const __m128i rOffLo = _mm_madd_epi16(uvLo, kRCoeff);
++        const __m128i rOffHi = _mm_madd_epi16(uvHi, kRCoeff);
++        const __m128i gOffLo = _mm_madd_epi16(uvLo, kGCoeff);
++        const __m128i gOffHi = _mm_madd_epi16(uvHi, kGCoeff);
++        const __m128i bOffLo = _mm_madd_epi16(uvLo, kBCoeff);
++        const __m128i bOffHi = _mm_madd_epi16(uvHi, kBCoeff);
++
++        const __m128i rOff0 = _mm_unpacklo_epi32(rOffLo, rOffLo);
++        const __m128i rOff1 = _mm_unpackhi_epi32(rOffLo, rOffLo);
++        const __m128i rOff2 = _mm_unpacklo_epi32(rOffHi, rOffHi);
++        const __m128i rOff3 = _mm_unpackhi_epi32(rOffHi, rOffHi);
++
++        const __m128i gOff0 = _mm_unpacklo_epi32(gOffLo, gOffLo);
++        const __m128i gOff1 = _mm_unpackhi_epi32(gOffLo, gOffLo);
++        const __m128i gOff2 = _mm_unpacklo_epi32(gOffHi, gOffHi);
++        const __m128i gOff3 = _mm_unpackhi_epi32(gOffHi, gOffHi);
++
++        const __m128i bOff0 = _mm_unpacklo_epi32(bOffLo, bOffLo);
++        const __m128i bOff1 = _mm_unpackhi_epi32(bOffLo, bOffLo);
++        const __m128i bOff2 = _mm_unpacklo_epi32(bOffHi, bOffHi);
++        const __m128i bOff3 = _mm_unpackhi_epi32(bOffHi, bOffHi);
++
++        for (int dy = 0; dy < 2; ++dy)
++        {
++            const int y = cy * 2 + dy;
++            const __m128i yBytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(luma + y * 16));
++            const __m128i yLo = _mm_sub_epi16(_mm_unpacklo_epi8(yBytes, zero), k16);
++            const __m128i yHi = _mm_sub_epi16(_mm_unpackhi_epi8(yBytes, zero), k16);
++
++            const __m128i lum0 = _mm_madd_epi16(_mm_unpacklo_epi16(yLo, zero), kLumCoeff);
++            const __m128i lum1 = _mm_madd_epi16(_mm_unpackhi_epi16(yLo, zero), kLumCoeff);
++            const __m128i lum2 = _mm_madd_epi16(_mm_unpacklo_epi16(yHi, zero), kLumCoeff);
++            const __m128i lum3 = _mm_madd_epi16(_mm_unpackhi_epi16(yHi, zero), kLumCoeff);
++
++            const __m128i r0 = _mm_srai_epi32(_mm_add_epi32(lum0, rOff0), 7);
++            const __m128i r1 = _mm_srai_epi32(_mm_add_epi32(lum1, rOff1), 7);
++            const __m128i r2 = _mm_srai_epi32(_mm_add_epi32(lum2, rOff2), 7);
++            const __m128i r3 = _mm_srai_epi32(_mm_add_epi32(lum3, rOff3), 7);
++            const __m128i r8 = _mm_packus_epi16(_mm_packs_epi32(r0, r1), _mm_packs_epi32(r2, r3));
++
++            const __m128i g0 = _mm_srai_epi32(_mm_add_epi32(lum0, gOff0), 7);
++            const __m128i g1 = _mm_srai_epi32(_mm_add_epi32(lum1, gOff1), 7);
++            const __m128i g2 = _mm_srai_epi32(_mm_add_epi32(lum2, gOff2), 7);
++            const __m128i g3 = _mm_srai_epi32(_mm_add_epi32(lum3, gOff3), 7);
++            const __m128i g8 = _mm_packus_epi16(_mm_packs_epi32(g0, g1), _mm_packs_epi32(g2, g3));
++
++            const __m128i b0 = _mm_srai_epi32(_mm_add_epi32(lum0, bOff0), 7);
++            const __m128i b1 = _mm_srai_epi32(_mm_add_epi32(lum1, bOff1), 7);
++            const __m128i b2 = _mm_srai_epi32(_mm_add_epi32(lum2, bOff2), 7);
++            const __m128i b3 = _mm_srai_epi32(_mm_add_epi32(lum3, bOff3), 7);
++            const __m128i b8 = _mm_packus_epi16(_mm_packs_epi32(b0, b1), _mm_packs_epi32(b2, b3));
++
++            __m128i a8 = kAlphaDefault;
++            if (hasThresholds)
++            {
++                const __m128i max8 = _mm_max_epu8(_mm_max_epu8(r8, g8), b8);
++                const __m128i maxLo = _mm_unpacklo_epi8(max8, zero);
++                const __m128i maxHi = _mm_unpackhi_epi8(max8, zero);
++                const __m128i lt0Lo = _mm_cmplt_epi16(maxLo, kTh0);
++                const __m128i lt1Lo = _mm_cmplt_epi16(maxLo, kTh1);
++                const __m128i aLo = _mm_andnot_si128(lt0Lo, _mm_or_si128(_mm_and_si128(lt1Lo, kA40), _mm_andnot_si128(lt1Lo, kA80)));
++                const __m128i lt0Hi = _mm_cmplt_epi16(maxHi, kTh0);
++                const __m128i lt1Hi = _mm_cmplt_epi16(maxHi, kTh1);
++                const __m128i aHi = _mm_andnot_si128(lt0Hi, _mm_or_si128(_mm_and_si128(lt1Hi, kA40), _mm_andnot_si128(lt1Hi, kA80)));
++                a8 = _mm_packus_epi16(aLo, aHi);
++            }
++
++            if (!rgb16)
++            {
++                const __m128i rgLo = _mm_unpacklo_epi8(r8, g8);
++                const __m128i rgHi = _mm_unpackhi_epi8(r8, g8);
++                const __m128i baLo = _mm_unpacklo_epi8(b8, a8);
++                const __m128i baHi = _mm_unpackhi_epi8(b8, a8);
++                _mm_storeu_si128(reinterpret_cast<__m128i *>(out + 0), _mm_unpacklo_epi16(rgLo, baLo));
++                _mm_storeu_si128(reinterpret_cast<__m128i *>(out + 16), _mm_unpackhi_epi16(rgLo, baLo));
++                _mm_storeu_si128(reinterpret_cast<__m128i *>(out + 32), _mm_unpacklo_epi16(rgHi, baHi));
++                _mm_storeu_si128(reinterpret_cast<__m128i *>(out + 48), _mm_unpackhi_epi16(rgHi, baHi));
++                out += 64;
++            }
++            else
++            {
++                alignas(16) uint8_t rb[16], gb[16], bb[16], ab[16];
++                _mm_store_si128(reinterpret_cast<__m128i *>(rb), r8);
++                _mm_store_si128(reinterpret_cast<__m128i *>(gb), g8);
++                _mm_store_si128(reinterpret_cast<__m128i *>(bb), b8);
++                _mm_store_si128(reinterpret_cast<__m128i *>(ab), a8);
++                for (int x = 0; x < 16; ++x)
++                {
++                    int r = rb[x];
++                    int g = gb[x];
++                    int b = bb[x];
++                    if (dither)
++                    {
++                        const int offset = kDither[y & 3][x & 3];
++                        r = std::clamp(r + offset, 0, 255);
++                        g = std::clamp(g + offset, 0, 255);
++                        b = std::clamp(b + offset, 0, 255);
++                    }
++                    const uint16_t packed = static_cast<uint16_t>((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10) | (ab[x] == 0x40 ? 0x8000 : 0));
++                    *out++ = static_cast<uint8_t>(packed & 0xFFu);
++                    *out++ = static_cast<uint8_t>(packed >> 8u);
++                }
++            }
++        }
++    }
++#else
+     for (int y = 0; y < 16; ++y)
+     {
+         for (int x = 0; x < 16; ++x)
+@@ -1153,5 +1434,5 @@ void Ps2Ipu::emitMacroblock(const uint8_t *luma, const uint8_t *cb, const uint8_
+             *out++ = static_cast<uint8_t>(packed >> 8u);
+         }
+     }
+-    m_output.insert(m_output.end(), pixels, out);
++#endif
+ }
