@@ -1,0 +1,359 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index e4ac81e..88dc479 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -24,45 +24,21 @@ namespace
+ {
+     constexpr int kBootMainPriority = 1;
+ 
+-    bool fastEventPollEnabled() noexcept
++    bool envFlagEnabled(const char *name) noexcept
+     {
+-        static const bool enabled = []() noexcept
+-        {
+-            const char *v = std::getenv("PS2X_FAST_EVENT_POLL");
+-            return v && v[0] == '1' && v[1] == '\0';
+-        }();
+-        return enabled;
+-    }
+-
+-    bool fastDeadlinePollEnabled() noexcept
+-    {
+-        static const bool enabled = []() noexcept
+-        {
+-            const char *v = std::getenv("PS2X_FAST_DEADLINE_POLL");
+-            return v && v[0] == '1' && v[1] == '\0';
+-        }();
+-        return enabled;
++        const char *v = std::getenv(name);
++        return v && v[0] == '1' && v[1] == '\0';
+     }
+ 
+-    bool fastDispatchEnabled() noexcept
+-    {
+-        static const bool enabled = []() noexcept
+-        {
+-            const char *v = std::getenv("PS2X_FAST_DISPATCH");
+-            return v && v[0] == '1' && v[1] == '\0';
+-        }();
+-        return enabled;
+-    }
++    const bool kFastEventPoll = envFlagEnabled("PS2X_FAST_EVENT_POLL");
++    const bool kFastDeadlinePoll = envFlagEnabled("PS2X_FAST_DEADLINE_POLL");
++    const bool kFastDispatch = envFlagEnabled("PS2X_FAST_DISPATCH");
++    const bool kFastCheckpoint = envFlagEnabled("PS2X_FAST_CHECKPOINT");
+ 
+-    bool fastCheckpointEnabled() noexcept
+-    {
+-        static const bool enabled = []() noexcept
+-        {
+-            const char *v = std::getenv("PS2X_FAST_CHECKPOINT");
+-            return v && v[0] == '1' && v[1] == '\0';
+-        }();
+-        return enabled;
+-    }
++    inline bool fastEventPollEnabled() noexcept { return kFastEventPoll; }
++    inline bool fastDeadlinePollEnabled() noexcept { return kFastDeadlinePoll; }
++    inline bool fastDispatchEnabled() noexcept { return kFastDispatch; }
++    inline bool fastCheckpointEnabled() noexcept { return kFastCheckpoint; }
+ 
+     struct FastCheckpointState
+     {
+@@ -545,6 +521,8 @@ void EeScheduler::run()
+         {
+             FastDispatchCache &cache = getFastDispatchCache(this);
+             const int runningId = running->id;
++            const bool fastCkpt = fastCheckpointEnabled();
++            FastCheckpointState *const ckpt = fastCkpt ? &t_fastCkpt : nullptr;
+             try
+             {
+                 m_insideInterrupt = false;
+@@ -553,7 +531,7 @@ void EeScheduler::run()
+                 {
+                     function(m_rdram, &context, &m_runtime);
+ 
+-                    const auto loadOrder = fastCheckpointEnabled() ? std::memory_order_relaxed : std::memory_order_acquire;
++                    const auto loadOrder = fastCkpt ? std::memory_order_relaxed : std::memory_order_acquire;
+                     const uint64_t nextEventCycle = m_nextDeadlineCycle.load(loadOrder);
+                     if ((nextEventCycle != 0u && m_eeCycle >= nextEventCycle) ||
+                         m_pendingEeTimerInterrupts != 0u ||
+@@ -567,7 +545,7 @@ void EeScheduler::run()
+                         running->resumeCompletion ||
+                         m_debugPublishCountdown == 0u)
+                     {
+-                        if (fastCheckpointEnabled())
++                        if (fastCkpt)
+                         {
+                             std::atomic_thread_fence(std::memory_order_acquire);
+                         }
+@@ -597,6 +575,24 @@ void EeScheduler::run()
+                         slot.fn = function;
+                     }
+ 
++                    if (fastCkpt)
++                    {
++                        const uint64_t nextEeCycle = m_eeCycle + kGuestDispatchCycles;
++                        const uint64_t nextIop = m_iopPendingEeCycles + kGuestDispatchCycles;
++                        const uint64_t nextDeferred = ckpt->deferredCycles + kGuestDispatchCycles;
++                        if (ckpt->sched == this &&
++                            nextDeferred < ckpt->safeBudget &&
++                            nextIop < kIopBatchEeCycles &&
++                            nextEeCycle < m_sliceEndCycle &&
++                            (nextEventCycle == 0u || nextEeCycle < nextEventCycle)) [[likely]]
++                        {
++                            m_eeCycle = nextEeCycle;
++                            m_iopPendingEeCycles = nextIop;
++                            ckpt->deferredCycles = nextDeferred;
++                            continue;
++                        }
++                    }
++
+                     if (checkpointDue(kGuestDispatchCycles))
+                     {
+                         break;
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 0bebf2f..443e692 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -103,6 +103,9 @@ namespace
+         uint32_t *fromIpuMadr = nullptr; // 0x1000B010u
+         uint32_t *fromIpuQwc = nullptr;  // 0x1000B020u
+         uint32_t *toIpuChcr = nullptr;   // 0x1000B400u
++        uint32_t *toIpuMadr = nullptr;   // 0x1000B410u
++        uint32_t *toIpuQwc = nullptr;    // 0x1000B420u
++        uint32_t *toIpuTadr = nullptr;   // 0x1000B430u
+         uint32_t *gifStat = nullptr;     // 0x10003020u
+         uint64_t ipuPendingCycles = Ps2Ipu::kEeCyclesPerMacroblock;
+     };
+@@ -825,6 +828,13 @@ const uint8_t *PS2Memory::mapVuMemory(uint32_t physAddr, uint32_t size, uint32_t
+ 
+ uint32_t PS2Memory::translateAddress(uint32_t virtualAddress)
+ {
++    // Common case: low physical-style addresses (< 0x20000000) are direct-mapped
++    // (neither scratchpad 0x70000000, uncached mirror 0x20000000..0x3FFFFFFF, nor KSEG).
++    if (virtualAddress < 0x20000000u) [[likely]]
++    {
++        return virtualAddress;
++    }
++
+     if (isScratchpad(virtualAddress))
+     {
+         return ps2ScratchpadOffset(virtualAddress);
+@@ -2005,13 +2015,40 @@ bool PS2Memory::processToScratchpadChain(uint32_t chcr)
+     uint32_t asp = (chcr >> 4u) & 0x3u;
+     const bool tagInterrupts = (chcr & (1u << 7)) != 0u;
+ 
++    auto resolveSource = [this](uint32_t address, uint32_t bytes) -> const uint8_t *
++    {
++        const uint32_t eeAddress = ps2DmacAddressToEe(address);
++        const bool scratch = isScratchpad(eeAddress);
++        uint32_t offset = 0u;
++        if (eeAddress < 0x20000000u) [[likely]]
++        {
++            offset = eeAddress;
++        }
++        else
++        {
++            try
++            {
++                offset = translateAddress(eeAddress);
++            }
++            catch (const std::exception &)
++            {
++                return nullptr;
++            }
++        }
++        const uint8_t *base = scratch ? m_scratchpad : m_rdram;
++        const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
++        if (offset > limit || bytes > limit - offset)
++            return nullptr;
++        return base + offset;
++    };
++
+     for (int tags = 0; tags < 65536; ++tags)
+     {
+-        std::vector<uint8_t> tagBytes;
+-        if (!appendDmaSource(tadr, 16u, tagBytes))
++        const uint8_t *tagPtr = resolveSource(tadr, 16u);
++        if (!tagPtr)
+             break;
+         uint64_t tag = 0;
+-        std::memcpy(&tag, tagBytes.data(), sizeof(tag));
++        std::memcpy(&tag, tagPtr, sizeof(tag));
+         const uint32_t tagQwc = static_cast<uint32_t>(tag & 0xFFFFu);
+         const uint32_t id = static_cast<uint32_t>((tag >> 28u) & 0x7u);
+         const uint32_t addr = static_cast<uint32_t>(tag >> 32u);
+@@ -2055,13 +2092,22 @@ bool PS2Memory::processToScratchpadChain(uint32_t chcr)
+             break;
+         }
+ 
+-        std::vector<uint8_t> data;
+-        if (tagQwc != 0u && !appendDmaSource(madr, tagQwc * 16u, data))
+-            break;
+-        for (size_t offset = 0; offset < data.size(); offset += 16u)
++        if (tagQwc != 0u)
+         {
+-            std::memcpy(m_scratchpad + sadr, data.data() + offset, 16u);
+-            sadr = (sadr + 16u) & (PS2_SCRATCHPAD_SIZE - 1u);
++            const uint32_t byteCount = tagQwc * 16u;
++            const uint8_t *src = resolveSource(madr, byteCount);
++            if (!src)
++                break;
++            uint32_t copied = 0u;
++            uint32_t left = byteCount;
++            while (left != 0u)
++            {
++                const uint32_t chunk = std::min(left, PS2_SCRATCHPAD_SIZE - sadr);
++                std::memcpy(m_scratchpad + sadr, src + copied, chunk);
++                copied += chunk;
++                left -= chunk;
++                sadr = (sadr + chunk) & (PS2_SCRATCHPAD_SIZE - 1u);
++            }
+         }
+         madr += tagQwc * 16u;
+         if (end || (tagInterrupts && ((tag >> 31u) & 1u) != 0u))
+@@ -2125,43 +2171,66 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
+ {
+     static constexpr uint32_t kToIpu = 0x1000B400u;
+     size_t moved = 0;
+-    // Same bounds rules as appendDmaSource, without a heap buffer per quadword.
+-    auto source = [this](uint32_t address) -> const uint8_t *
++    const bool fastCache = ps2xFastIpuChcrEnabled() || ps2xFastTimerStepEnabled();
++    IoRegCache *cache = fastCache ? &getIoRegCache(this) : nullptr;
++    uint32_t &chcr = fastCache ? cachedIoReg(m_ioRegisters, cache->toIpuChcr, kToIpu)
++                               : m_ioRegisters[kToIpu];
++    if ((chcr & 0x100u) == 0u)
++        return 0u;
++    uint32_t &madr = fastCache ? cachedIoReg(m_ioRegisters, cache->toIpuMadr, kToIpu + 0x10u)
++                               : m_ioRegisters[kToIpu + 0x10u];
++    uint32_t &qwc = fastCache ? cachedIoReg(m_ioRegisters, cache->toIpuQwc, kToIpu + 0x20u)
++                              : m_ioRegisters[kToIpu + 0x20u];
++    uint32_t &tadr = fastCache ? cachedIoReg(m_ioRegisters, cache->toIpuTadr, kToIpu + 0x30u)
++                               : m_ioRegisters[kToIpu + 0x30u];
++
++    auto resolveContiguous = [this](uint32_t address, size_t &outAvailQw) -> const uint8_t *
+     {
+         const uint32_t eeAddress = ps2DmacAddressToEe(address);
+         const bool scratch = isScratchpad(eeAddress);
+         uint32_t offset = 0u;
+-        try
++        if (eeAddress < 0x20000000u) [[likely]]
+         {
+-            offset = translateAddress(eeAddress);
++            offset = eeAddress;
+         }
+-        catch (const std::exception &)
++        else
+         {
+-            return nullptr;
++            try
++            {
++                offset = translateAddress(eeAddress);
++            }
++            catch (const std::exception &)
++            {
++                outAvailQw = 0u;
++                return nullptr;
++            }
+         }
+         const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
+         if (offset > limit || 16u > limit - offset)
++        {
++            outAvailQw = 0u;
+             return nullptr;
++        }
++        outAvailQw = static_cast<size_t>((limit - offset) >> 4u);
+         return (scratch ? m_scratchpad : m_rdram) + offset;
+     };
++
+     for (int guard = 0; moved < maxQuadwords && guard < 4096; ++guard)
+     {
+-        uint32_t &chcr = m_ioRegisters[kToIpu];
+         if ((chcr & 0x100u) == 0u)
+             break;
+-        uint32_t &madr = m_ioRegisters[kToIpu + 0x10u];
+-        uint32_t &qwc = m_ioRegisters[kToIpu + 0x20u];
+-        uint32_t &tadr = m_ioRegisters[kToIpu + 0x30u];
+         const bool chain = ((chcr >> 2u) & 0x3u) == 1u;
++        const uint32_t remQw = qwc & 0xFFFFu;
+ 
+-        if ((qwc & 0xFFFFu) == 0u)
++        if (remQw == 0u)
+         {
+             if (!chain || m_toIpuLastTag)
+             {
+                 completeDmacChannel(kToIpu, 4u);
+                 break;
+             }
+-            const uint8_t *tagBytes = source(tadr);
++            size_t tagAvail = 0u;
++            const uint8_t *tagBytes = resolveContiguous(tadr, tagAvail);
+             if (!tagBytes)
+             {
+                 completeDmacChannel(kToIpu, 4u);
+@@ -2219,16 +2288,19 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
+             continue;
+         }
+ 
+-        const uint8_t *quadword = source(madr);
+-        if (!quadword)
++        size_t availQw = 0u;
++        const uint8_t *src = resolveContiguous(madr, availQw);
++        if (!src)
+         {
+             completeDmacChannel(kToIpu, 4u);
+             break;
+         }
+-        std::memcpy(destination + moved * 16u, quadword, 16u);
+-        ++moved;
+-        madr += 16u;
+-        qwc = (qwc & 0xFFFF0000u) | ((qwc & 0xFFFFu) - 1u);
++        const size_t wantQw = std::min<size_t>(remQw, maxQuadwords - moved);
++        const size_t batchQw = std::min(wantQw, availQw);
++        std::memcpy(destination + moved * 16u, src, batchQw * 16u);
++        moved += batchQw;
++        madr += static_cast<uint32_t>(batchQw * 16u);
++        qwc = (qwc & 0xFFFF0000u) | (remQw - static_cast<uint32_t>(batchQw));
+     }
+     return moved;
+ }
+@@ -2248,24 +2320,29 @@ void PS2Memory::serviceIpuDma()
+                               : m_ioRegisters[kFromIpu + 0x20u];
+     // fromIPU stays active until the decoder has produced the requested quadwords.
+     uint32_t drainedTo = 0u;
+-    while ((qwc & 0xFFFFu) != 0u && m_ipu.outputBytes() >= 16u)
++    while ((qwc & 0xFFFFu) != 0u)
+     {
+-        alignas(16) uint8_t quadword[16];
+-        m_ipu.takeOutput(quadword, sizeof(quadword));
++        const size_t outQw = m_ipu.outputBytes() >> 4u;
++        if (outQw == 0u)
++            break;
++        const uint32_t remQw = qwc & 0xFFFFu;
+         const uint32_t eeAddress = ps2DmacAddressToEe(madr);
+         const bool scratch = isScratchpad(eeAddress);
+-        const uint32_t offset = translateAddress(eeAddress);
++        const uint32_t offset = (eeAddress < 0x20000000u) ? eeAddress : translateAddress(eeAddress);
+         uint8_t *base = scratch ? m_scratchpad : m_rdram;
+         const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
+-        if (offset + 16u > limit)
++        if (offset > limit || 16u > limit - offset)
+             break;
+-        std::memcpy(base + offset, quadword, sizeof(quadword));
++        const size_t availQw = static_cast<size_t>((limit - offset) >> 4u);
++        const size_t batchQw = std::min<size_t>(std::min<size_t>(remQw, outQw), availQw);
++        const size_t batchBytes = batchQw * 16u;
++        m_ipu.takeOutput(base + offset, batchBytes);
+         if (!scratch)
+-            markModified(offset, sizeof(quadword));
+-        madr += 16u;
+-        qwc = (qwc & 0xFFFF0000u) | ((qwc & 0xFFFFu) - 1u);
++            markModified(offset, batchBytes);
++        madr += static_cast<uint32_t>(batchBytes);
++        qwc = (qwc & 0xFFFF0000u) | (remQw - static_cast<uint32_t>(batchQw));
+         if (!scratch)
+-            drainedTo = offset + 16u;
++            drainedTo = offset + static_cast<uint32_t>(batchBytes);
+     }
+     if (drainedTo != 0u)
+         advanceDmaStallAddress(kStallSourceFromIpu, drainedTo);
