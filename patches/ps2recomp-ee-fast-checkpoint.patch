@@ -1,0 +1,552 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -52,6 +52,36 @@
+             return v && v[0] == '1' && v[1] == '\0';
+         }();
+         return enabled;
++    }
++
++    bool fastCheckpointEnabled() noexcept
++    {
++        static const bool enabled = []() noexcept
++        {
++            const char *v = std::getenv("PS2X_FAST_CHECKPOINT");
++            return v && v[0] == '1' && v[1] == '\0';
++        }();
++        return enabled;
++    }
++
++    struct FastCheckpointState
++    {
++        const PS2Memory *mem = nullptr;
++        const EeScheduler *sched = nullptr;
++        uint32_t *pendingTimerIrqs = nullptr;
++        std::atomic<bool> *checkpointPending = nullptr;
++        uint64_t deferredCycles = 0u;
++        uint64_t safeBudget = 0u;
++    };
++
++    thread_local FastCheckpointState t_fastCkpt{};
++
++    inline void invalidateFastCkptForScheduler(const EeScheduler *sched) noexcept
++    {
++        if (t_fastCkpt.sched == sched)
++        {
++            t_fastCkpt = FastCheckpointState{};
++        }
+     }
+ 
+     struct FastDispatchCacheEntry
+@@ -171,6 +201,81 @@
+     }
+ }
+ 
++uint32_t ps2xAdvanceEeTimersAndGetSafeBudget(PS2Memory &mem, uint64_t eeCycles, uint64_t &outSafeBudget) noexcept;
++
++namespace
++{
++    inline void flushFastCkptForScheduler(const EeScheduler *sched,
++                                          PS2Memory &mem,
++                                          uint32_t &pendingTimerIrqs,
++                                          std::atomic<bool> &checkpointPending,
++                                          bool invalidateBudget = false) noexcept
++    {
++        FastCheckpointState &ckpt = t_fastCkpt;
++        if (ckpt.sched != sched)
++        {
++            return;
++        }
++        const uint64_t deferred = ckpt.deferredCycles;
++        ckpt.deferredCycles = 0u;
++        if (deferred != 0u)
++        {
++            uint64_t nextBudget = 0u;
++            const uint32_t irq = ps2xAdvanceEeTimersAndGetSafeBudget(mem, deferred, nextBudget);
++            ckpt.safeBudget = invalidateBudget ? 0u : nextBudget;
++            if (irq != 0u)
++            {
++                pendingTimerIrqs |= irq;
++                checkpointPending.store(true, std::memory_order_release);
++            }
++        }
++        else if (invalidateBudget)
++        {
++            ckpt.safeBudget = 0u;
++        }
++    }
++}
++
++void ps2xFastCkptFlushForMemory(PS2Memory *mem, bool invalidateBudget) noexcept
++{
++    if (!fastCheckpointEnabled())
++    {
++        return;
++    }
++    FastCheckpointState &ckpt = t_fastCkpt;
++    if (ckpt.mem != mem)
++    {
++        return;
++    }
++    const uint64_t deferred = ckpt.deferredCycles;
++    ckpt.deferredCycles = 0u;
++    if (invalidateBudget)
++    {
++        ckpt.safeBudget = 0u;
++    }
++    else if (deferred != 0u && ckpt.safeBudget != std::numeric_limits<uint64_t>::max())
++    {
++        ckpt.safeBudget = (ckpt.safeBudget > deferred) ? (ckpt.safeBudget - deferred) : 0u;
++    }
++    if (deferred != 0u)
++    {
++        const uint32_t irq = mem->advanceEeTimers(deferred);
++        if (irq != 0u && ckpt.pendingTimerIrqs != nullptr)
++        {
++            *ckpt.pendingTimerIrqs |= irq;
++            ckpt.checkpointPending->store(true, std::memory_order_release);
++        }
++    }
++}
++
++void ps2xFastCkptInvalidateForMemory(const PS2Memory *mem) noexcept
++{
++    if (t_fastCkpt.mem == mem)
++    {
++        t_fastCkpt = FastCheckpointState{};
++    }
++}
++
+ EeScheduler::EeScheduler(PS2Runtime &runtime)
+     : m_runtime(runtime)
+ {
+@@ -178,12 +283,14 @@
+ 
+ EeScheduler::~EeScheduler()
+ {
++    invalidateFastCkptForScheduler(this);
+     requestStop();
+ }
+ 
+ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+ {
+     invalidateFastDispatchCache();
++    invalidateFastCkptForScheduler(this);
+     m_executorThread = std::this_thread::get_id();
+     m_rdram = rdram;
+     m_readyQueues = {};
+@@ -446,12 +553,13 @@
+                 {
+                     function(m_rdram, &context, &m_runtime);
+ 
+-                    const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
++                    const auto loadOrder = fastCheckpointEnabled() ? std::memory_order_relaxed : std::memory_order_acquire;
++                    const uint64_t nextEventCycle = m_nextDeadlineCycle.load(loadOrder);
+                     if ((nextEventCycle != 0u && m_eeCycle >= nextEventCycle) ||
+                         m_pendingEeTimerInterrupts != 0u ||
+                         m_rescheduleRequested ||
+-                        m_checkpointPending.load(std::memory_order_acquire) ||
+-                        m_stopRequested.load(std::memory_order_acquire) ||
++                        m_checkpointPending.load(loadOrder) ||
++                        m_stopRequested.load(loadOrder) ||
+                         m_currentThreadId != runningId ||
+                         context.pc == 0u ||
+                         !running->invocations.empty() ||
+@@ -459,6 +567,10 @@
+                         running->resumeCompletion ||
+                         m_debugPublishCountdown == 0u)
+                     {
++                        if (fastCheckpointEnabled())
++                        {
++                            std::atomic_thread_fence(std::memory_order_acquire);
++                        }
+                         break;
+                     }
+ 
+@@ -565,6 +677,75 @@
+ 
+ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+ {
++    if (fastCheckpointEnabled())
++    {
++        const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
++        m_eeCycle += elapsed;
++        m_iopPendingEeCycles += elapsed;
++
++        FastCheckpointState &ckpt = t_fastCkpt;
++        const uint64_t nextDeferred = ckpt.deferredCycles + elapsed;
++        if (ckpt.sched == this && nextDeferred < ckpt.safeBudget) [[likely]]
++        {
++            ckpt.deferredCycles = nextDeferred;
++        }
++        else
++        {
++            PS2Memory &mem = m_runtime.memory();
++            const uint64_t total = (ckpt.sched == this ? ckpt.deferredCycles : 0u) + elapsed;
++            ckpt.mem = &mem;
++            ckpt.sched = this;
++            ckpt.pendingTimerIrqs = &m_pendingEeTimerInterrupts;
++            ckpt.checkpointPending = &m_checkpointPending;
++            ckpt.deferredCycles = 0u;
++            m_pendingEeTimerInterrupts |= ps2xAdvanceEeTimersAndGetSafeBudget(mem, total, ckpt.safeBudget);
++            if (m_pendingEeTimerInterrupts != 0u)
++            {
++                m_checkpointPending.store(true, std::memory_order_release);
++            }
++        }
++
++        if (m_iopPendingEeCycles >= kIopBatchEeCycles) [[unlikely]]
++        {
++            flushIopCycles();
++        }
++
++        if (m_checkpointPending.load(std::memory_order_relaxed) ||
++            m_stopRequested.load(std::memory_order_relaxed)) [[unlikely]]
++        {
++            std::atomic_thread_fence(std::memory_order_acquire);
++            flushFastCkptForScheduler(this, m_runtime.memory(), m_pendingEeTimerInterrupts, m_checkpointPending);
++            return true;
++        }
++
++        const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_relaxed);
++        if (nextEventCycle != 0u && m_eeCycle >= nextEventCycle) [[unlikely]]
++        {
++            std::atomic_thread_fence(std::memory_order_acquire);
++            flushFastCkptForScheduler(this, m_runtime.memory(), m_pendingEeTimerInterrupts, m_checkpointPending);
++            m_checkpointPending.store(true, std::memory_order_release);
++            return true;
++        }
++
++        if (m_eeCycle < m_sliceEndCycle) [[likely]]
++        {
++            return false;
++        }
++
++        flushFastCkptForScheduler(this, m_runtime.memory(), m_pendingEeTimerInterrupts, m_checkpointPending);
++        const GuestThread *running = currentThread();
++        if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
++        {
++            m_rescheduleRequested = true;
++            m_timeSliceExpired = true;
++            if (running->invocations.empty() || !isInterruptInvocation(running->invocations.back().kind))
++                return true;
++        }
++
++        renewTimeSlice();
++        return false;
++    }
++
+     advanceGuestCycles(cycles);
+     if (m_iopPendingEeCycles >= kIopBatchEeCycles)
+     {
+@@ -612,7 +793,18 @@
+ {
+     const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
+     m_eeCycle += elapsed;
+-    m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(elapsed);
++    uint64_t timerCycles = elapsed;
++    if (fastCheckpointEnabled())
++    {
++        FastCheckpointState &ckpt = t_fastCkpt;
++        if (ckpt.sched == this)
++        {
++            timerCycles += ckpt.deferredCycles;
++            ckpt.deferredCycles = 0u;
++            ckpt.safeBudget = 0u;
++        }
++    }
++    m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(timerCycles);
+     m_iopPendingEeCycles += elapsed;
+     if (m_pendingEeTimerInterrupts != 0u)
+     {
+@@ -622,6 +814,10 @@
+ 
+ void EeScheduler::flushIopCycles() noexcept
+ {
++    if (fastCheckpointEnabled())
++    {
++        flushFastCkptForScheduler(this, m_runtime.memory(), m_pendingEeTimerInterrupts, m_checkpointPending);
++    }
+     if (m_iopPendingEeCycles == 0u)
+     {
+         return;
+@@ -742,6 +938,10 @@
+ [[noreturn]] void EeScheduler::exitCurrent(bool deleteThreadRecord)
+ {
+     assertExecutor();
++    if (fastCheckpointEnabled())
++    {
++        flushFastCkptForScheduler(this, m_runtime.memory(), m_pendingEeTimerInterrupts, m_checkpointPending);
++    }
+     GuestThread *exiting = currentThread();
+     assert(exiting != nullptr);
+     const int id = exiting->id;
+@@ -1920,6 +2120,10 @@
+ 
+ void EeScheduler::blockCurrent(EeWaitState wait)
+ {
++    if (fastCheckpointEnabled())
++    {
++        flushFastCkptForScheduler(this, m_runtime.memory(), m_pendingEeTimerInterrupts, m_checkpointPending);
++    }
+     GuestThread *self = currentThread();
+     assert(self != nullptr);
+     self->wait = std::move(wait);
+@@ -1963,6 +2167,10 @@
+     if (!m_rescheduleRequested)
+     {
+         return;
++    }
++    if (fastCheckpointEnabled())
++    {
++        flushFastCkptForScheduler(this, m_runtime.memory(), m_pendingEeTimerInterrupts, m_checkpointPending);
+     }
+     if (m_currentThreadId == 0)
+     {
+@@ -1997,6 +2205,10 @@
+         {
+             return;
+         }
++        if (fastCheckpointEnabled())
++        {
++            flushFastCkptForScheduler(this, m_runtime.memory(), m_pendingEeTimerInterrupts, m_checkpointPending);
++        }
+         if (cycleEventDue)
+         {
+             processDueDeadlines();
+@@ -2004,6 +2216,10 @@
+     }
+     else
+     {
++        if (fastCheckpointEnabled())
++        {
++            flushFastCkptForScheduler(this, m_runtime.memory(), m_pendingEeTimerInterrupts, m_checkpointPending);
++        }
+         processDueDeadlines();
+     }
+     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
+@@ -2368,6 +2584,10 @@
+ 
+ void EeScheduler::waitForEvent()
+ {
++    if (fastCheckpointEnabled())
++    {
++        flushFastCkptForScheduler(this, m_runtime.memory(), m_pendingEeTimerInterrupts, m_checkpointPending);
++    }
+     std::unique_lock lock(m_eventMutex);
+     if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
+     {
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -11,6 +11,9 @@
+ #include <string>
+ #include <vector>
+ 
++void ps2xFastCkptFlushForMemory(PS2Memory *mem, bool invalidateBudget) noexcept;
++void ps2xFastCkptInvalidateForMemory(const PS2Memory *mem) noexcept;
++
+ namespace
+ {
+     constexpr uint32_t kGifStat = 0x10003020u;
+@@ -36,6 +39,17 @@
+     inline bool ps2xFastTimerStepEnabled() noexcept
+     {
+         return kFastTimerStep;
++    }
++
++    const bool kFastCheckpoint = []() noexcept
++    {
++        const char *v = std::getenv("PS2X_FAST_CHECKPOINT");
++        return v && v[0] == '1' && v[1] == '\0';
++    }();
++
++    inline bool ps2xFastCheckpointEnabled() noexcept
++    {
++        return kFastCheckpoint;
+     }
+ 
+     // ABI-safe per-thread cache of stable std::unordered_map element pointers for
+@@ -77,7 +91,7 @@
+ 
+     inline void markIpuActivity(const PS2Memory *owner) noexcept
+     {
+-        if (ps2xFastTimerStepEnabled())
++        if (ps2xFastTimerStepEnabled() || ps2xFastCheckpointEnabled())
+         {
+             getIoRegCache(owner).ipuPendingCycles = Ps2Ipu::kEeCyclesPerMacroblock;
+         }
+@@ -340,6 +354,7 @@
+ PS2Memory::~PS2Memory()
+ {
+     invalidateIoRegCache();
++    ps2xFastCkptInvalidateForMemory(this);
+     if (m_rdram)
+     {
+         delete[] m_rdram;
+@@ -498,6 +513,7 @@
+ {
+     m_eeTimers = {};
+     invalidateIoRegCache();
++    ps2xFastCkptInvalidateForMemory(this);
+ }
+ 
+ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -550,6 +566,13 @@
+         try
+         {
+             m_ipu.advance(eeCycles);
++            if (ps2xFastCheckpointEnabled())
++            {
++                IoRegCache &cache = getIoRegCache(this);
++                cache.ipuPendingCycles = (eeCycles >= cache.ipuPendingCycles)
++                                             ? 0u
++                                             : (cache.ipuPendingCycles - eeCycles);
++            }
+             serviceIpuDma();
+         }
+         catch (...)
+@@ -697,6 +720,26 @@
+         nearest = std::min(nearest, std::max<uint64_t>(1u, cycles));
+     }
+     return nearest;
++}
++
++uint32_t ps2xAdvanceEeTimersAndGetSafeBudget(PS2Memory &mem, uint64_t eeCycles, uint64_t &outSafeBudget) noexcept
++{
++    const uint32_t irq = mem.advanceEeTimers(eeCycles);
++    try
++    {
++        IoRegCache &cache = getIoRegCache(&mem);
++        const uint32_t fromChcr = cachedIoReg(mem.m_ioRegisters, cache.fromIpuChcr, 0x1000B000u);
++        const uint32_t toChcr = cachedIoReg(mem.m_ioRegisters, cache.toIpuChcr, 0x1000B400u);
++        const bool ipuActive = cache.ipuPendingCycles != 0u ||
++                               mem.ipu().busy() ||
++                               (((fromChcr | toChcr) & 0x100u) != 0u);
++        outSafeBudget = ipuActive ? 0u : mem.cyclesUntilNextEeTimerInterrupt();
++    }
++    catch (...)
++    {
++        outSafeBudget = 0u;
++    }
++    return irq;
+ }
+ 
+ bool PS2Memory::isScratchpad(uint32_t address) const
+@@ -999,6 +1042,7 @@
+     // libmpeg polls IPU_CMD/IPU_TOP with ld: DATA in the low word, BUSY in bit 63.
+     if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
+     {
++        ps2xFastCkptFlushForMemory(this, false);
+         serviceIpuDma();
+         return static_cast<uint64_t>(m_ipu.readRegister(address)) |
+                (static_cast<uint64_t>(m_ipu.readRegister(address + 4u)) << 32);
+@@ -1027,6 +1071,7 @@
+ 
+     if (!scratch && physAddr == 0x10007000u) // IPU_out_FIFO
+     {
++        ps2xFastCkptFlushForMemory(this, false);
+         alignas(16) uint8_t fifoData[16];
+         m_ipu.readOutputFifo(fifoData);
+         serviceIpuDma();
+@@ -1279,6 +1324,7 @@
+     }
+     if (!scratch && physAddr == 0x10007010u) // IPU_in_FIFO
+     {
++        ps2xFastCkptFlushForMemory(this, true);
+         alignas(16) uint8_t fifoData[16];
+         _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
+         m_ipu.writeInputFifo(fifoData);
+@@ -1329,6 +1375,7 @@
+     uint32_t timerOffset = 0u;
+     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
+     {
++        ps2xFastCkptFlushForMemory(this, true);
+         EeTimer &timer = m_eeTimers[timerIndex];
+         switch (timerOffset)
+         {
+@@ -1382,6 +1429,7 @@
+ 
+     if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
+     {
++        ps2xFastCkptFlushForMemory(this, true);
+         m_ipu.writeRegister(address, value);
+         markIpuActivity(this);
+         return true;
+@@ -1407,7 +1455,13 @@
+ 
+     m_ioRegisters[address] = value;
+     if (address == kGifStat)
++    {
++        if ((value & kGifFqcMask) != 0u)
++        {
++            ps2xFastCkptFlushForMemory(this, true);
++        }
+         m_gifFqcPending = (value & kGifFqcMask) != 0u;
++    }
+ 
+     if (address >= 0x10003C00u && address < 0x10003E00u)
+     {
+@@ -2010,12 +2064,14 @@
+     if (channelBase == kFromIpu)
+     {
+         // Real IPU output trails the CPU, so games re-arm fromIPU before any data moves; drain lazily.
++        ps2xFastCkptFlushForMemory(this, true);
+         return true;
+     }
+     if (channelBase != kToIpu)
+         return false;
+ 
+     // The channel stays live: the IPU pulls quadwords as its FIFO drains (see pullToIpu).
++    ps2xFastCkptFlushForMemory(this, true);
+     m_toIpuLastTag = false;
+     m_ipu.inputAvailable();
+     markIpuActivity(this);
+@@ -2204,6 +2260,7 @@
+     }
+     if (observedGifQwc != 0u)
+     {
++        ps2xFastCkptFlushForMemory(this, true);
+         uint32_t &gifStat = m_ioRegisters[kGifStat];
+         gifStat = (gifStat & ~kGifFqcMask) | (observedGifQwc << 24u);
+         m_gifFqcPending = true;
+@@ -2820,6 +2877,7 @@
+     uint32_t timerOffset = 0u;
+     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
+     {
++        ps2xFastCkptFlushForMemory(this, false);
+         const EeTimer &timer = m_eeTimers[timerIndex];
+         switch (timerOffset)
+         {
+@@ -2856,17 +2914,23 @@
+     if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
+     {
+         // Pollers wait for BUSY to clear, which needs fromIPU to keep draining output.
++        ps2xFastCkptFlushForMemory(this, false);
+         serviceIpuDma();
+         return m_ipu.readRegister(address);
+     }
+ 
+     if (address == 0x1000E010u || (address >= 0x1000B000u && address < 0x1000B040u))
+     {
++        ps2xFastCkptFlushForMemory(this, false);
+         serviceIpuDma();
+     }
+ 
+     if (address == kGifStat) // GIF_STAT
+     {
++        if (m_gifFqcPending)
++        {
++            ps2xFastCkptFlushForMemory(this, false);
++        }
+         uint32_t stat = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
+         const uint32_t mode = m_ioRegisters.count(0x10003010u) ? m_ioRegisters[0x10003010u] : 0u;
+         const uint32_t ctrl = m_ioRegisters.count(0x10003000u) ? m_ioRegisters[0x10003000u] : 0u;
+@@ -2888,6 +2952,7 @@
+             // IPU channels finish only when the decoder has consumed or produced the data, so report STR as-is.
+             if (address == 0x1000B000u || address == 0x1000B400u)
+             {
++                ps2xFastCkptFlushForMemory(this, false);
+                 serviceIpuDma();
+                 if (ps2xFastIpuChcrEnabled() && address == 0x1000B000u)
+                 {

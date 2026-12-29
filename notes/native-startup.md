@@ -799,7 +799,7 @@ and diary save/load remain untested.
 
 ### Opt-in runtime performance patches
 
-Apply these fourteen patches sequentially after the baseline runtime patches above
+Apply these fifteen patches sequentially after the baseline runtime patches above
 on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 
 1. [`ps2recomp-gs-fast-path1.patch`](../patches/ps2recomp-gs-fast-path1.patch) — opt-in `PS2X_FAST_PATH1=1`: packet-level GS staging, double-buffered `FastCommand` vector, lock-free `RunQueue()`.
@@ -816,5 +816,6 @@ on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 12. [`ps2recomp-ee-fast-event-poll.patch`](../patches/ps2recomp-ee-fast-event-poll.patch) — opt-in `PS2X_FAST_EVENT_POLL=1`: lock-free fast path in `EeScheduler::processPendingEvents()`.
 13. [`ps2recomp-ee-fast-deadline-poll.patch`](../patches/ps2recomp-ee-fast-deadline-poll.patch) — opt-in `PS2X_FAST_DEADLINE_POLL=1`: lock-free/QPC-free guard in `EeScheduler::processDueDeadlines()`.
 14. [`ps2recomp-ee-fast-dispatch.patch`](../patches/ps2recomp-ee-fast-dispatch.patch) — opt-in `PS2X_FAST_DISPATCH=1`: 256-entry direct-mapped `pc -> fn` cache and tight same-thread dispatch loop.
+15. [`ps2recomp-ee-fast-checkpoint.patch`](../patches/ps2recomp-ee-fast-checkpoint.patch) — opt-in `PS2X_FAST_CHECKPOINT=1`: exact deferred `advanceEeTimers` across idle `checkpointDue()` calls with MMIO/IOP/deadline flush (requires patches 9–14).
 
 All opt-in toggles default to OFF (`0`), preserving baseline behavior until explicitly enabled in the launch environment.
