@@ -799,7 +799,7 @@ and diary save/load remain untested.
 
 ### Opt-in runtime performance patches
 
-Apply these sixteen patches sequentially after the baseline runtime patches above
+Apply these eighteen patches sequentially after the baseline runtime patches above
 on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 
 1. [`ps2recomp-gs-fast-path1.patch`](../patches/ps2recomp-gs-fast-path1.patch) — opt-in `PS2X_FAST_PATH1=1`: packet-level GS staging, double-buffered `FastCommand` vector, lock-free `RunQueue()`.
@@ -818,5 +818,7 @@ on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 14. [`ps2recomp-ee-fast-dispatch.patch`](../patches/ps2recomp-ee-fast-dispatch.patch) — opt-in `PS2X_FAST_DISPATCH=1`: 256-entry direct-mapped `pc -> fn` cache and tight same-thread dispatch loop.
 15. [`ps2recomp-ee-fast-checkpoint.patch`](../patches/ps2recomp-ee-fast-checkpoint.patch) — opt-in `PS2X_FAST_CHECKPOINT=1`: exact deferred `advanceEeTimers` across idle `checkpointDue()` calls with MMIO/IOP/deadline flush (requires patches 9–14).
 16. [`ps2recomp-dma-pool-gs-notify.patch`](../patches/ps2recomp-dma-pool-gs-notify.patch) — opt-in `PS2X_FAST_DMA_POOL=1` and `PS2X_FAST_GS_NOTIFY=1`: thread-local `PendingTransfer::chainData` buffer pool in `ps2_memory.cpp` and mutex-protected `workerWaiting` conditional `cv.notify_one()` in `gs_cpu_backend.cpp` (requires patches 1–6 and 9–15).
+17. [`ps2recomp-ee-fast-checkpoint-ipu.patch`](../patches/ps2recomp-ee-fast-checkpoint-ipu.patch) — keeps `PS2X_FAST_CHECKPOINT=1` active during Ferry FMV once `ipuPendingCycles == 0` after `advanceEeTimers()` drains released IPU output (requires patches 9–16).
+18. [`ps2recomp-boot-audio-drops.patch`](../patches/ps2recomp-boot-audio-drops.patch) — opt-in `PS2X_PACE_BOOT_SPU=1`: paces host audio ring pushes during initial all-zero IRX boot silence (`vsync 0..300`) while keeping `PS2X_AUDIO_CAPTURE` bit-exact and latching normal playback on the first non-zero sample.
 
 All opt-in toggles default to OFF (`0`), preserving baseline behavior until explicitly enabled in the launch environment.

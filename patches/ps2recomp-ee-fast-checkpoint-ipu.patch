@@ -1,0 +1,19 @@
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -768,12 +768,10 @@
+     try
+     {
+         IoRegCache &cache = getIoRegCache(&mem);
+-        const uint32_t fromChcr = cachedIoReg(mem.m_ioRegisters, cache.fromIpuChcr, 0x1000B000u);
+-        const uint32_t toChcr = cachedIoReg(mem.m_ioRegisters, cache.toIpuChcr, 0x1000B400u);
+-        const bool ipuActive = cache.ipuPendingCycles != 0u ||
+-                               mem.ipu().busy() ||
+-                               (((fromChcr | toChcr) & 0x100u) != 0u);
+-        outSafeBudget = ipuActive ? 0u : mem.cyclesUntilNextEeTimerInterrupt();
++        // advanceEeTimers() above already ran m_ipu.advance() and serviceIpuDma().
++        // Once ipuPendingCycles reaches 0, all queued IPU output is released and drained;
++        // any new IPU/DMA activity flushes and invalidates safeBudget via markIpuActivity/ps2xFastCkptFlushForMemory.
++        outSafeBudget = (cache.ipuPendingCycles != 0u) ? 0u : mem.cyclesUntilNextEeTimerInterrupt();
+     }
+     catch (...)
+     {

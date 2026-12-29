@@ -1,0 +1,64 @@
+diff --git a/ps2xRuntime/src/lib/ps2_audio_stream.cpp b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
+index 70af41d..b3ae4f4 100644
+--- a/ps2xRuntime/src/lib/ps2_audio_stream.cpp
++++ b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
+@@ -125,6 +125,23 @@ namespace
+     // raylib audio callbacks carry no user pointer.
+     std::atomic<Spu2FrameRing *> g_activeRing{nullptr};
+ 
++    bool envEnabled(const char *name)
++    {
++        const char *value = std::getenv(name);
++        return value && value[0] != '\0' && value[0] != '0';
++    }
++
++    bool hasNonZeroSamples(const int16_t *samples, size_t frames)
++    {
++        const size_t total = frames * 2u;
++        for (size_t i = 0; i < total; ++i)
++        {
++            if (samples[i] != 0)
++                return true;
++        }
++        return false;
++    }
++
+ #if !defined(PLATFORM_VITA)
+     void fillHostAudio(void *buffer, unsigned int frames)
+     {
+@@ -166,6 +183,8 @@ struct Spu2AudioOutput::Impl
+     Spu2FrameRing ring{kRingFrames, kPrebufferFrames, kMaxLatencyFrames, kTargetLatencyFrames};
+     bool started = false;
+     bool unavailable = false;
++    bool paceBootSilence = envEnabled("PS2X_PACE_BOOT_SPU");
++    bool audioActive = false;
+ #if !defined(PLATFORM_VITA)
+     AudioStream stream{};
+ #endif
+@@ -279,11 +298,24 @@ void Spu2AudioOutput::submit(const int16_t *samples, size_t frames)
+ {
+     static Spu2WavCapture capture;
+     capture.append(samples, frames);
++    if (m_impl->paceBootSilence && !m_impl->audioActive && hasNonZeroSamples(samples, frames))
++        m_impl->audioActive = true;
+     if (!m_impl->started && !m_impl->unavailable)
+         m_impl->start();
+     if (m_impl->started)
+     {
+-        g_pushedFrames.fetch_add(frames, std::memory_order_relaxed);
+-        m_impl->ring.push(samples, frames);
++        size_t toPush = frames;
++        if (m_impl->paceBootSilence && !m_impl->audioActive)
++        {
++            const size_t queued = m_impl->ring.available();
++            toPush = (queued < kTargetLatencyFrames)
++                         ? std::min(frames, kTargetLatencyFrames - queued)
++                         : 0u;
++        }
++        if (toPush > 0u)
++        {
++            g_pushedFrames.fetch_add(toPush, std::memory_order_relaxed);
++            m_impl->ring.push(samples, toPush);
++        }
+     }
+ }
