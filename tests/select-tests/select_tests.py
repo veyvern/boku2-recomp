@@ -1,6 +1,7 @@
 """Automated change-based regression test selector and offline runner per notes/development-tools.md."""
 
 from argparse import ArgumentParser
+import ast
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
@@ -33,7 +34,30 @@ SUITES: dict[str, dict] = {
         "est_s": 4.0,
         "entry_path": "local/testing-accel/offline-diff/run_offline_diff.py",
         "argv": ["{python}", "-B", "local/testing-accel/offline-diff/run_offline_diff.py", "--suite", "vu1"],
-        "freshness_pairs": [],
+        "freshness_pairs": [
+            (
+                "local/whole-vu-operation/coordinator/oracle-xgkick-prefix/oracle.exe",
+                ["local/whole-vu-operation/coordinator/oracle-xgkick-prefix/oracle.cpp"],
+            ),
+            (
+                "local/whole-vu-operation/vu-agent/next-1188/oracle.exe",
+                ["local/whole-vu-operation/vu-agent/next-1188/oracle.cpp"],
+            ),
+        ],
+        "fixtures": [
+            "local/shared-pier-replacement/vu/shared-tail-detail/runs/4/vu0530-code.bin",
+            "local/shared-pier-replacement/vu/shared-tail-detail/runs/4/vu0530-4-in.bin",
+            "local/shared-pier-replacement/vu/shared-tail-detail/runs/4/vu0530-4-out.bin",
+            "local/shared-pier-replacement/vu/shared-tail-detail/runs/4/vu0530-4-path1.bin",
+            "local/shared-pier-replacement/vu/shared-tail-detail/runs/0288-long/vu0530-code.bin",
+            "local/shared-pier-replacement/vu/shared-tail-detail/runs/0288-long/capture-in.bin",
+            "local/shared-pier-replacement/vu/shared-tail-detail/runs/0288-long/capture-out.bin",
+            "local/shared-pier-replacement/vu/shared-tail-detail/runs/0288-long/capture-path1.bin",
+            "local/shared-pier-replacement/runs/pier-joined-1/fixture-pier-0530-short/vu0530-code.bin",
+            "local/shared-pier-replacement/runs/pier-joined-1/fixture-pier-0530-short/capture-in.bin",
+            "local/shared-pier-replacement/runs/pier-joined-1/fixture-pier-0530-short/capture-out.bin",
+            "local/shared-pier-replacement/runs/pier-joined-1/fixture-pier-0530-short/capture-path1.bin",
+        ],
         "required_output": "[vu1] PASS",
         "description": "Captured VU1 cases (0x0530/0x0288/short/1188/xgkick) with budget splits, fallback, negative controls",
     },
@@ -61,7 +85,27 @@ SUITES: dict[str, dict] = {
         "est_s": 1.5,
         "entry_path": "local/testing-accel/offline-diff/run_offline_diff.py",
         "argv": ["{python}", "-B", "local/testing-accel/offline-diff/run_offline_diff.py", "--suite", "ee"],
-        "freshness_pairs": [],
+        "freshness_pairs": [
+            (
+                "local/whole-vu-operation/ee-agent/ipu-bulk-scratch/stock/fifo.exe",
+                ["local/whole-vu-operation/ee-agent/ipu-bulk-scratch/fifo-equivalence.cpp"],
+            ),
+            (
+                "local/whole-vu-operation/ee-agent/ipu-bulk-scratch/bulk/fifo.exe",
+                ["local/whole-vu-operation/ee-agent/ipu-bulk-scratch/fifo-equivalence.cpp"],
+            ),
+        ],
+        "inputs": [
+            "local/ee-replay-turnaround/compare.py",
+            "local/whole-vu-operation/ee-agent/ipu-bulk-scratch/ferry-parity/check.py",
+        ],
+        "fixtures": [
+            "local/native-start-20261214/native-loop-carry-gate-door/stderr.log",
+            "local/native-start-20261214/native-door-route-first/stderr.log",
+            "local/native-start-20261214/guarded-vu-two-window/stderr.log",
+            "local/native-start-20261214/bedroom-dma-guard-movement/stderr.log",
+            "local/native-start-20261214/ferry-cut-profile/stderr.log",
+        ],
         "required_output": "[ee] PASS",
         "description": "EE compare.py self-test, IPU stock/bulk FIFO equivalence, ferry RGBA/PCM parity negative controls",
     },
@@ -72,6 +116,15 @@ SUITES: dict[str, dict] = {
         "entry_path": "local/testing-accel/offline-diff/run_offline_diff.py",
         "argv": ["{python}", "-B", "local/testing-accel/offline-diff/run_offline_diff.py", "--suite", "iop"],
         "freshness_pairs": [],
+        "inputs": [
+            "local/pad-pressure-20261215/build/CTestTestfile.cmake",
+            "local/pad-pressure-20261215/build/Release/ps2_iop_compatibility_tests.exe",
+            "local/pad-pressure-20261215/build/Release/ps2_iop_emulator_tests.exe",
+            "local/pad-pressure-20261215/build/Release/ps2_iop_import_tests.exe",
+            "local/pad-pressure-20261215/build/Release/ps2_iop_import_version_tests.exe",
+            "local/pad-pressure-20261215/build/Release/ps2_iop_spu2_tests.exe",
+            "local/pad-pressure-20261215/build/Release/ps2_iop.lib",
+        ],
         "required_output": "[iop] PASS",
         "description": "All five matching Release IOP CTest suites (compatibility, emulator, import, import_version, spu2)",
     },
@@ -87,6 +140,13 @@ SUITES: dict[str, dict] = {
             ("local/gpu-coherence/gs_raster_dependency.exe", ["local/gpu-coherence/gs_raster_dependency.cpp"]),
             ("local/gpu-coherence/gs_raster_participants.exe", ["local/gpu-coherence/gs_raster_participants.cpp"]),
             ("local/gpu-coherence/gs_texture_page_state.exe", ["local/gpu-coherence/gs_texture_page_state.cpp"]),
+        ],
+        "inputs": [
+            "local/whole-vu-operation/gpu-agent/diary-short/check.py",
+            "local/whole-vu-operation/ee-agent/ipu-bulk-scratch/ferry-parity/check.py",
+        ],
+        "fixtures": [
+            "local/whole-vu-operation/coordinator/diary-pad-deterministic/pad-prefix-a.tape",
         ],
         "required_output": "passed=True",
         "description": "Ordered CPU GS replay, texture coherence, copied-page checkpoint, raster dependency/participants, diary-short comparator",
@@ -139,7 +199,12 @@ SUITES: dict[str, dict] = {
                 "local/testing-accel/checkpoint/checkpoint_selftest.exe",
                 [
                     "tests/checkpoint/checkpoint_selftest.cpp",
+                    "tests/checkpoint/ps2_checkpoint.cpp",
+                    "tests/checkpoint/ps2_checkpoint.h",
                     "local/testing-accel/checkpoint/checkpoint_selftest.cpp",
+                    "local/testing-accel/checkpoint/ps2_checkpoint.cpp",
+                    "local/testing-accel/checkpoint/ps2_checkpoint.h",
+                    "local/testing-accel/checkpoint/ee_checkpoint_hook.h",
                 ],
             ),
         ],
@@ -153,6 +218,25 @@ SUITES: dict[str, dict] = {
         "entry_path": "local/ee-replay-turnaround/graft/dispatch-coverage.py",
         "argv": ["{python}", "-B", "local/ee-replay-turnaround/graft/dispatch-coverage.py"],
         "freshness_pairs": [],
+        "inputs": [
+            "local/ee-replay-turnaround/graft/validate.py",
+            "local/ee-replay-turnaround/translate-title.py",
+        ],
+        "fixtures": [
+            "local/ee-replay-turnaround/graft/staged/manifest.json",
+            "local/ee-replay-turnaround/graft/staged/register_functions.cpp",
+            "local/ee-replay-turnaround/graft/staged/entry_00154d70_0x154d70.cpp",
+            "local/ee-replay-turnaround/graft/staged/entry_0028eb34_0x28eb34.cpp",
+            "local/ee-replay-turnaround/graft/staged/entry_00290538_0x290538.cpp",
+            "local/ee-replay-turnaround/graft/staged/entry_0029057c_0x29057c.cpp",
+            "local/ee-replay-turnaround/graft/staged/entry_00290600_0x290600.cpp",
+            "local/native-start-20261214/edge-new-game/stderr.log",
+            "local/native-start-20261214/edge-new-game-thunk/stderr.log",
+            "local/native-start-20261214/retained-ferry-bedroom/stderr.log",
+            "local/native-start-20261214/post-ferry-route/stderr.log",
+            "local/native-start-20261214/post-ferry-pressure-route/stderr.log",
+            "local/native-start-20261214/bedroom-dma-guard-movement/stderr.log",
+        ],
         "required_output": "removed alias detected",
         "description": "Direct/indirect dispatch registration coverage and removed-alias negative check",
     },
@@ -163,6 +247,15 @@ SUITES: dict[str, dict] = {
         "entry_path": "local/ee-replay-turnaround/check-title-dispatch.py",
         "argv": ["{python}", "-B", "local/ee-replay-turnaround/check-title-dispatch.py"],
         "freshness_pairs": [],
+        "inputs": [
+            "local/ee-replay-turnaround/graft/dispatch-coverage.py",
+            "local/ee-replay-turnaround/graft/validate.py",
+            "local/ee-replay-turnaround/translate-title.py",
+        ],
+        "fixtures": [
+            "local/ee-replay-turnaround/graft/staged/manifest.json",
+            "local/ee-replay-turnaround/graft/staged/register_functions.cpp",
+        ],
         "required_output": "negative control passed",
         "description": "Sparse retained native title dispatch witness verification and negative control",
     },
@@ -244,7 +337,11 @@ SUITES: dict[str, dict] = {
         "freshness_pairs": [
             (
                 "local/testing-accel/ferry-60-opt/tests/test_ipu_diff.exe",
-                ["local/testing-accel/ferry-60-opt/tests/test_ipu_diff.cpp"],
+                [
+                    "local/testing-accel/ferry-60-opt/tests/test_ipu_diff.cpp",
+                    "local/testing-accel/ferry-60-opt/tests/ipu_opt_wrap.cpp",
+                    "local/testing-accel/ferry-60-opt/tests/ipu_orig_wrap.cpp",
+                ],
             ),
         ],
         "required_output": "ALL IPU DIFF TESTS PASSED",
@@ -686,15 +783,139 @@ def _resolve_argv(argv_template: list[str], root: Path) -> list[str]:
     return out
 
 
-def _sha256_file(path: Path) -> str:
+CACHE_VERSION = 2
+_LOCAL_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
+
+
+def _sha256_file(path: Path, hash_cache: dict[Path, str] | None = None) -> str:
+    if hash_cache is not None and path in hash_cache:
+        return hash_cache[path]
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
-    return h.hexdigest()
+    digest = h.hexdigest()
+    if hash_cache is not None:
+        hash_cache[path] = digest
+    return digest
 
 
-def _tracked_files_for_suite(spec: dict) -> list[str]:
+def _rel_if_under_root(candidate: Path, root_resolved: Path) -> str | None:
+    try:
+        resolved = candidate.resolve()
+        if not resolved.is_file():
+            return None
+        return normalize_path(str(resolved.relative_to(root_resolved)))
+    except (OSError, ValueError):
+        return None
+
+
+def _resolve_module_candidates(base_dir: Path, parts: list[str], root_resolved: Path) -> list[str]:
+    found: list[str] = []
+    if not parts:
+        return found
+    # Track package __init__.py files along the dotted path as well as the module itself.
+    cur = base_dir
+    for idx, part in enumerate(parts):
+        cur = cur / part
+        if idx < len(parts) - 1:
+            rel = _rel_if_under_root(cur / "__init__.py", root_resolved)
+            if rel:
+                found.append(rel)
+        else:
+            for cand in (cur.with_suffix(".py"), cur / "__init__.py"):
+                rel = _rel_if_under_root(cand, root_resolved)
+                if rel:
+                    found.append(rel)
+    return found
+
+
+def _discover_local_py_imports(seed_rels: set[str], root: Path) -> set[str]:
+    """Recursively parse Python AST imports to find all repo-local .py dependencies."""
+    root_resolved = root.resolve()
+    discovered: set[str] = set()
+    queue = [rel for rel in sorted(seed_rels) if rel.endswith(".py")]
+    visited: set[str] = set()
+
+    while queue:
+        rel = queue.pop()
+        if rel in visited:
+            continue
+        visited.add(rel)
+        py_path = root / rel
+        if not py_path.is_file():
+            continue
+        try:
+            tree = ast.parse(py_path.read_text(encoding="utf-8", errors="replace"), filename=str(py_path))
+        except (OSError, SyntaxError):
+            continue
+
+        new_rels: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    parts = alias.name.split(".")
+                    for base in (py_path.parent, root_resolved):
+                        new_rels.extend(_resolve_module_candidates(base, parts, root_resolved))
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    base = py_path.parent
+                    for _ in range(node.level - 1):
+                        base = base.parent
+                    bases = (base,)
+                else:
+                    bases = (py_path.parent, root_resolved)
+                mod_parts = node.module.split(".") if node.module else []
+                for base in bases:
+                    if mod_parts:
+                        new_rels.extend(_resolve_module_candidates(base, mod_parts, root_resolved))
+                    for alias in node.names:
+                        if alias.name != "*":
+                            new_rels.extend(
+                                _resolve_module_candidates(base, [*mod_parts, alias.name], root_resolved)
+                            )
+
+        for dep in new_rels:
+            if dep not in discovered and dep not in seed_rels:
+                discovered.add(dep)
+            if dep not in visited:
+                queue.append(dep)
+    return discovered
+
+
+def _discover_local_cpp_includes(seed_rels: set[str], root: Path) -> set[str]:
+    """Recursively follow quoted #include \"...\" headers that live inside the repo."""
+    root_resolved = root.resolve()
+    discovered: set[str] = set()
+    cpp_exts = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx")
+    queue = [rel for rel in sorted(seed_rels) if rel.lower().endswith(cpp_exts)]
+    visited: set[str] = set()
+
+    while queue:
+        rel = queue.pop()
+        if rel in visited:
+            continue
+        visited.add(rel)
+        src_path = root / rel
+        if not src_path.is_file():
+            continue
+        try:
+            text = src_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for inc in _LOCAL_INCLUDE_RE.findall(text):
+            for base in (src_path.parent, root_resolved):
+                dep = _rel_if_under_root(base / inc, root_resolved)
+                if dep:
+                    if dep not in discovered and dep not in seed_rels:
+                        discovered.add(dep)
+                    if dep not in visited:
+                        queue.append(dep)
+                    break
+    return discovered
+
+
+def _tracked_files_for_suite(spec: dict, root: Path = PORT_ROOT) -> list[str]:
     tracked: set[str] = set()
     entry_rel = spec.get("entry_path")
     if entry_rel:
@@ -703,29 +924,42 @@ def _tracked_files_for_suite(spec: dict) -> list[str]:
         tracked.add(normalize_path(exe_rel))
         for src_rel in src_rels:
             tracked.add(normalize_path(src_rel))
-    for extra in spec.get("cache_inputs") or []:
-        tracked.add(normalize_path(extra))
+    for key in ("inputs", "fixtures", "cache_inputs"):
+        for extra in spec.get(key) or []:
+            tracked.add(normalize_path(extra))
+    tracked.update(_discover_local_py_imports(tracked, root))
+    tracked.update(_discover_local_cpp_includes(tracked, root))
     return sorted(tracked)
 
 
-def compute_suite_fingerprint(spec: dict, root: Path = PORT_ROOT) -> str:
-    """Content-addressed SHA-256 over command, required_output, executable, and tracked input files."""
+def compute_suite_fingerprint(
+    spec: dict,
+    root: Path = PORT_ROOT,
+    env: dict[str, str] | None = None,
+    hash_cache: dict[Path, str] | None = None,
+) -> str:
+    """Content-addressed SHA-256 over command, PS2X_* env, required_output, and full nested file closure."""
+    eff_env = os.environ if env is None else env
+    ps2x_env = {k: eff_env[k] for k in sorted(eff_env) if k.startswith("PS2X_")}
     h = hashlib.sha256()
     meta = json.dumps(
         {
+            "cache_version": CACHE_VERSION,
             "argv": spec.get("argv") or [],
             "required_output": spec.get("required_output") or "",
+            "ps2x_env": ps2x_env,
+            "python_version": list(sys.version_info[:3]),
         },
         sort_keys=True,
     ).encode("utf-8")
     h.update(meta)
     h.update(b"\0")
-    for rel in _tracked_files_for_suite(spec):
+    for rel in _tracked_files_for_suite(spec, root=root):
         p = root / rel
         h.update(rel.encode("utf-8"))
         h.update(b"=")
         if p.is_file():
-            h.update(_sha256_file(p).encode("ascii"))
+            h.update(_sha256_file(p, hash_cache=hash_cache).encode("ascii"))
         else:
             h.update(b"MISSING")
         h.update(b"\0")
@@ -734,14 +968,18 @@ def compute_suite_fingerprint(spec: dict, root: Path = PORT_ROOT) -> str:
 
 def load_cache(cache_path: Path) -> dict:
     if not cache_path.is_file():
-        return {"version": 1, "entries": {}}
+        return {"version": CACHE_VERSION, "entries": {}}
     try:
         data = json.loads(cache_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("entries"), dict):
+        if (
+            isinstance(data, dict)
+            and data.get("version") == CACHE_VERSION
+            and isinstance(data.get("entries"), dict)
+        ):
             return data
     except (OSError, json.JSONDecodeError):
         pass
-    return {"version": 1, "entries": {}}
+    return {"version": CACHE_VERSION, "entries": {}}
 
 
 def save_cache(cache_path: Path, cache: dict) -> None:
@@ -801,13 +1039,14 @@ def run_selected_suites(
     fingerprints: dict[str, str] = {}
     cached_results: dict[str, dict] = {}
     to_run: list[dict] = []
+    file_hash_cache: dict[Path, str] = {}
 
     if not unavailable and not stale:
         for entry in offline_entries:
             name = entry["name"]
             spec = reg[name]
-            if cache is not None:
-                fp = compute_suite_fingerprint(spec, root=root)
+            if cache is not None and spec.get("deterministic", True):
+                fp = compute_suite_fingerprint(spec, root=root, hash_cache=file_hash_cache)
                 fingerprints[name] = fp
                 prev = cache["entries"].get(name)
                 if (
@@ -896,7 +1135,7 @@ def run_selected_suites(
             res = executed_map[name]
             results.append(res)
             if cache is not None:
-                if res["passed"] and res["exit_code"] == 0:
+                if res["passed"] and res["exit_code"] == 0 and reg[name].get("deterministic", True):
                     cache["entries"][name] = {
                         "fingerprint": fingerprints[name],
                         "exit_code": 0,
@@ -1313,6 +1552,164 @@ def run_self_test() -> dict:
             "runs_cold": runs_after_cold,
             "runs_warm": runs_after_warm,
             "runs_after_1byte_mut": runs_after_mut,
+        }
+
+        # (g) Nested Python import invalidation (1-byte mtime-preserved mutation invalidates ONLY dependent suite)
+        nested_dir = tmp_root / "nested_pkg"
+        nested_dir.mkdir(parents=True, exist_ok=True)
+        (nested_dir / "__init__.py").write_text("", encoding="utf-8")
+        helper_leaf = nested_dir / "helper_leaf.py"
+        helper_leaf.write_text("VALUE = 'A'\n", encoding="utf-8")
+        helper_mid = tmp_root / "helper_mid.py"
+        helper_mid.write_text("from nested_pkg.helper_leaf import VALUE\n", encoding="utf-8")
+        dep_log = tmp_root / "dep_runs.log"
+        indep_log = tmp_root / "indep_runs.log"
+        dep_script = tmp_root / "dep_suite.py"
+        dep_script.write_text(
+            "from pathlib import Path\n"
+            "import helper_mid\n"
+            "with Path('dep_runs.log').open('a', encoding='utf-8') as f:\n"
+            "    f.write(helper_mid.VALUE + '\\n')\n"
+            "print('DEP_OK')\n",
+            encoding="utf-8",
+        )
+        indep_script = tmp_root / "indep_suite.py"
+        indep_script.write_text(
+            "from pathlib import Path\n"
+            "with Path('indep_runs.log').open('a', encoding='utf-8') as f:\n"
+            "    f.write('ok\\n')\n"
+            "print('INDEP_OK')\n",
+            encoding="utf-8",
+        )
+        nested_reg = {
+            "dep_suite": {
+                "kind": "runnable_offline",
+                "tier": "offline",
+                "est_s": 0.1,
+                "entry_path": "dep_suite.py",
+                "argv": ["{python}", "-B", "dep_suite.py"],
+                "freshness_pairs": [],
+                "required_output": "DEP_OK",
+            },
+            "indep_suite": {
+                "kind": "runnable_offline",
+                "tier": "offline",
+                "est_s": 0.1,
+                "entry_path": "indep_suite.py",
+                "argv": ["{python}", "-B", "indep_suite.py"],
+                "freshness_pairs": [],
+                "required_output": "INDEP_OK",
+            },
+        }
+        nested_cache = tmp_root / "nested_cache.json"
+        nested_entries = [
+            inspect_suite("dep_suite", nested_reg["dep_suite"], root=tmp_root),
+            inspect_suite("indep_suite", nested_reg["indep_suite"], root=tmp_root),
+        ]
+        n_cold = run_selected_suites(nested_entries, registry=nested_reg, root=tmp_root, cache_path=nested_cache)
+        n_warm = run_selected_suites(nested_entries, registry=nested_reg, root=tmp_root, cache_path=nested_cache)
+        leaf_st = helper_leaf.stat()
+        helper_leaf.write_text("VALUE = 'B'\n", encoding="utf-8")
+        os.utime(helper_leaf, (leaf_st.st_atime, leaf_st.st_mtime))
+        n_mut = run_selected_suites(nested_entries, registry=nested_reg, root=tmp_root, cache_path=nested_cache)
+        dep_runs = len(dep_log.read_text(encoding="utf-8").splitlines())
+        indep_runs = len(indep_log.read_text(encoding="utf-8").splitlines())
+        mut_by_name = {r["name"]: r for r in n_mut["results"]}
+        negatives["cache_invalidation_nested_py"] = {
+            "passed": (
+                n_cold["passed"]
+                and n_cold["cache_hits"] == 0
+                and n_cold["cache_misses"] == 2
+                and n_warm["passed"]
+                and n_warm["cache_hits"] == 2
+                and n_warm["cache_misses"] == 0
+                and n_mut["passed"]
+                and n_mut["cache_hits"] == 1
+                and n_mut["cache_misses"] == 1
+                and mut_by_name["dep_suite"]["cached"] is False
+                and mut_by_name["indep_suite"]["cached"] is True
+                and dep_runs == 2
+                and indep_runs == 1
+            ),
+            "dep_runs": dep_runs,
+            "indep_runs": indep_runs,
+            "mut_hits": n_mut["cache_hits"],
+            "mut_misses": n_mut["cache_misses"],
+        }
+
+        # (h) Fixture 1-byte mtime-preserved mutation invalidates cached suite
+        fix_dir = tmp_root / "fixtures"
+        fix_dir.mkdir(parents=True, exist_ok=True)
+        fix_bin = fix_dir / "sample_fixture.bin"
+        fix_bin.write_bytes(b"\x01\x02\x03\x04")
+        fix_log = tmp_root / "fix_runs.log"
+        fix_script = tmp_root / "fix_suite.py"
+        fix_script.write_text(
+            "from pathlib import Path\n"
+            "with Path('fix_runs.log').open('a', encoding='utf-8') as f:\n"
+            "    f.write('run\\n')\n"
+            "print('FIX_OK')\n",
+            encoding="utf-8",
+        )
+        fix_reg = {
+            "fix_suite": {
+                "kind": "runnable_offline",
+                "tier": "offline",
+                "est_s": 0.1,
+                "entry_path": "fix_suite.py",
+                "argv": ["{python}", "-B", "fix_suite.py"],
+                "freshness_pairs": [],
+                "fixtures": ["fixtures/sample_fixture.bin"],
+                "required_output": "FIX_OK",
+            }
+        }
+        fix_cache = tmp_root / "fix_cache.json"
+        fix_entries = [inspect_suite("fix_suite", fix_reg["fix_suite"], root=tmp_root)]
+        f_cold = run_selected_suites(fix_entries, registry=fix_reg, root=tmp_root, cache_path=fix_cache)
+        f_warm = run_selected_suites(fix_entries, registry=fix_reg, root=tmp_root, cache_path=fix_cache)
+        fix_st = fix_bin.stat()
+        fix_bin.write_bytes(b"\x01\x02\x03\x05")
+        os.utime(fix_bin, (fix_st.st_atime, fix_st.st_mtime))
+        f_mut = run_selected_suites(fix_entries, registry=fix_reg, root=tmp_root, cache_path=fix_cache)
+        fix_runs = len(fix_log.read_text(encoding="utf-8").splitlines())
+        # Also confirm PS2X_* env mutation changes fingerprint
+        fp_env_a = compute_suite_fingerprint(fix_reg["fix_suite"], root=tmp_root, env={"PS2X_TEST_FLAG": "0"})
+        fp_env_b = compute_suite_fingerprint(fix_reg["fix_suite"], root=tmp_root, env={"PS2X_TEST_FLAG": "1"})
+        negatives["cache_invalidation_fixture"] = {
+            "passed": (
+                f_cold["passed"]
+                and f_cold["cache_hits"] == 0
+                and f_warm["passed"]
+                and f_warm["cache_hits"] == 1
+                and f_mut["passed"]
+                and f_mut["cache_hits"] == 0
+                and f_mut["cache_misses"] == 1
+                and fix_runs == 2
+                and fp_env_a != fp_env_b
+            ),
+            "fix_runs": fix_runs,
+            "env_fp_changed": fp_env_a != fp_env_b,
+        }
+
+        # (i) Failed run (exit != 0) is NEVER stored in cache
+        fail_cache = tmp_root / "fail_cache.json"
+        fail_entries = [inspect_suite("failing_probe", fail_reg["failing_probe"], root=tmp_root)]
+        rf1 = run_selected_suites(fail_entries, registry=fail_reg, root=tmp_root, cache_path=fail_cache)
+        cache_after_fail = load_cache(fail_cache)
+        rf2 = run_selected_suites(fail_entries, registry=fail_reg, root=tmp_root, cache_path=fail_cache)
+        negatives["cache_rejects_failed_run"] = {
+            "passed": (
+                not rf1["passed"]
+                and rf1["cache_hits"] == 0
+                and rf1["cache_misses"] == 1
+                and "failing_probe" not in cache_after_fail["entries"]
+                and not rf2["passed"]
+                and rf2["cache_hits"] == 0
+                and rf2["cache_misses"] == 1
+            ),
+            "stored_in_cache": "failing_probe" in cache_after_fail["entries"],
+            "second_run_hits": rf2["cache_hits"],
+            "second_run_misses": rf2["cache_misses"],
         }
 
     negatives_ok = all(v["passed"] for v in negatives.values())
