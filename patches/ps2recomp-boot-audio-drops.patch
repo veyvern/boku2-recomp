@@ -1,8 +1,17 @@
 diff --git a/ps2xRuntime/src/lib/ps2_audio_stream.cpp b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
-index 70af41d..b3ae4f4 100644
+index 41c2805..2457549 100644
 --- a/ps2xRuntime/src/lib/ps2_audio_stream.cpp
 +++ b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
-@@ -125,6 +125,23 @@ namespace
+@@ -40,6 +40,8 @@ size_t Spu2FrameRing::push(const int16_t *samples, size_t frames)
+         i += run;
+     }
+     m_writeIndex.store((write + count) % m_capacity, std::memory_order_release);
++    if (count < frames)
++        m_latencyDroppedFrames.fetch_add(frames - count, std::memory_order_relaxed);
+     return count;
+ }
+ 
+@@ -125,6 +127,23 @@ namespace
      // raylib audio callbacks carry no user pointer.
      std::atomic<Spu2FrameRing *> g_activeRing{nullptr};
  
@@ -26,7 +35,7 @@ index 70af41d..b3ae4f4 100644
  #if !defined(PLATFORM_VITA)
      void fillHostAudio(void *buffer, unsigned int frames)
      {
-@@ -166,6 +183,8 @@ struct Spu2AudioOutput::Impl
+@@ -166,6 +185,8 @@ struct Spu2AudioOutput::Impl
      Spu2FrameRing ring{kRingFrames, kPrebufferFrames, kMaxLatencyFrames, kTargetLatencyFrames};
      bool started = false;
      bool unavailable = false;
@@ -35,7 +44,7 @@ index 70af41d..b3ae4f4 100644
  #if !defined(PLATFORM_VITA)
      AudioStream stream{};
  #endif
-@@ -279,11 +298,24 @@ void Spu2AudioOutput::submit(const int16_t *samples, size_t frames)
+@@ -286,11 +307,24 @@ void Spu2AudioOutput::submit(const int16_t *samples, size_t frames)
  {
      static Spu2WavCapture capture;
      capture.append(samples, frames);
@@ -57,8 +66,8 @@ index 70af41d..b3ae4f4 100644
 +        }
 +        if (toPush > 0u)
 +        {
-+            g_pushedFrames.fetch_add(toPush, std::memory_order_relaxed);
-+            m_impl->ring.push(samples, toPush);
++            const size_t accepted = m_impl->ring.push(samples, toPush);
++            g_pushedFrames.fetch_add(accepted, std::memory_order_relaxed);
 +        }
      }
  }
