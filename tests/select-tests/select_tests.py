@@ -1,6 +1,8 @@
 """Automated change-based regression test selector and offline runner per notes/development-tools.md."""
 
 from argparse import ArgumentParser
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -164,6 +166,115 @@ SUITES: dict[str, dict] = {
         "required_output": "negative control passed",
         "description": "Sparse retained native title dispatch witness verification and negative control",
     },
+    "boot_audio_drops": {
+        "kind": "runnable_offline",
+        "tier": "offline",
+        "est_s": 0.1,
+        "entry_path": "local/testing-accel/boot-audio-fix/test_boot_audio.exe",
+        "argv": ["local/testing-accel/boot-audio-fix/test_boot_audio.exe"],
+        "freshness_pairs": [
+            (
+                "local/testing-accel/boot-audio-fix/test_boot_audio.exe",
+                [
+                    "local/testing-accel/boot-audio-fix/test_boot_audio.cpp",
+                    "local/testing-accel/boot-audio-fix/ps2_audio_stream.cpp",
+                ],
+            ),
+        ],
+        "required_output": "steady_drops=0 steady_underruns=0",
+        "description": "SPU2 boot audio ring drop accounting and overflow parity (#0031)",
+    },
+    "gs_present_sync": {
+        "kind": "runnable_offline",
+        "tier": "offline",
+        "est_s": 1.3,
+        "entry_path": "local/testing-accel/gs-present-fix/test_gs_present_sync.exe",
+        "argv": ["local/testing-accel/gs-present-fix/test_gs_present_sync.exe"],
+        "freshness_pairs": [
+            (
+                "local/testing-accel/gs-present-fix/test_gs_present_sync.exe",
+                [
+                    "local/testing-accel/gs-present-fix/test_gs_present_sync.cpp",
+                    "local/testing-accel/gs-present-fix/gs_cpu_backend.cpp",
+                ],
+            ),
+        ],
+        "required_output": "torn=0",
+        "description": "GS async present sync tear-free frame handoff and negative control (#0035)",
+    },
+    "gs_notify_stress": {
+        "kind": "runnable_offline",
+        "tier": "offline",
+        "est_s": 1.6,
+        "entry_path": "local/testing-accel/combined-offline-diff/test_gs_notify_stress.exe",
+        "argv": ["local/testing-accel/combined-offline-diff/test_gs_notify_stress.exe"],
+        "freshness_pairs": [
+            (
+                "local/testing-accel/combined-offline-diff/test_gs_notify_stress.exe",
+                ["local/testing-accel/combined-offline-diff/test_gs_notify_stress.cpp"],
+            ),
+        ],
+        "required_output": ": PASS",
+        "description": "GS notify stress test for DMA pool and GS thread wakeups (#0033/#0034)",
+    },
+    "ps2_pad_wasd": {
+        "kind": "runnable_offline",
+        "tier": "offline",
+        "est_s": 0.1,
+        "entry_path": "local/testing-accel/pad-wasd-fix/test_ps2_pad.exe",
+        "argv": ["local/testing-accel/pad-wasd-fix/test_ps2_pad.exe"],
+        "freshness_pairs": [
+            (
+                "local/testing-accel/pad-wasd-fix/test_ps2_pad.exe",
+                [
+                    "local/testing-accel/pad-wasd-fix/test_ps2_pad.cpp",
+                    "local/testing-accel/pad-wasd-fix/ps2_pad.cpp",
+                ],
+            ),
+        ],
+        "required_output": "PASS: all ps2_pad Release checks passed",
+        "description": "PS2 pad WASD analog and D-Pad mapping Release checks (#0036)",
+    },
+    "ipu_sse2_diff": {
+        "kind": "runnable_offline",
+        "tier": "offline",
+        "est_s": 0.3,
+        "entry_path": "local/testing-accel/ferry-60-opt/tests/test_ipu_diff.exe",
+        "argv": ["local/testing-accel/ferry-60-opt/tests/test_ipu_diff.exe"],
+        "freshness_pairs": [
+            (
+                "local/testing-accel/ferry-60-opt/tests/test_ipu_diff.exe",
+                ["local/testing-accel/ferry-60-opt/tests/test_ipu_diff.cpp"],
+            ),
+        ],
+        "required_output": "ALL IPU DIFF TESTS PASSED",
+        "description": "IPU SSE2 IDEC/BDEC bit-exact differential test against original decoder",
+    },
+    "ferry_opt_parity": {
+        "kind": "runnable_offline",
+        "tier": "offline",
+        "est_s": 0.3,
+        "entry_path": "local/testing-accel/ferry-zero-underrun/tests/test_ferry_opt.exe",
+        "argv": ["local/testing-accel/ferry-zero-underrun/tests/test_ferry_opt.exe"],
+        "freshness_pairs": [
+            (
+                "local/testing-accel/ferry-zero-underrun/tests/test_ferry_opt.exe",
+                ["local/testing-accel/ferry-zero-underrun/tests/test_ferry_opt.cpp"],
+            ),
+        ],
+        "required_output": "[PASS] All bit-exact parity + negative controls passed",
+        "description": "Ferry zero-underrun EeScheduler/ps2_memory DMA bit-exact parity and negative controls",
+    },
+    "capture_stall_selftest": {
+        "kind": "runnable_offline",
+        "tier": "offline",
+        "est_s": 0.6,
+        "entry_path": "local/testing-accel/stall-diag/capture_stall.py",
+        "argv": ["{python}", "-B", "local/testing-accel/stall-diag/capture_stall.py", "--self-test"],
+        "freshness_pairs": [],
+        "required_output": "PASS: late-flush reconciled",
+        "description": "Stall capture post-exit log reconciliation and watchdog vs genuine stall self-test (#0032)",
+    },
     "short_diary_native": {
         "kind": "live_coordinator",
         "tier": "short_native",
@@ -186,13 +297,7 @@ SUITES: dict[str, dict] = {
     },
 }
 
-ALL_OFFLINE = [
-    "vu1_offline",
-    "ee_ipu_offline",
-    "iop_ctest",
-    "gs_ordered_replay",
-    "checkpoint_selftest",
-]
+ALL_OFFLINE = [k for k, v in SUITES.items() if v["kind"] == "runnable_offline"]
 
 RULES = [
     {
@@ -214,13 +319,16 @@ RULES = [
         "name": "shared_header_or_timing",
         "patterns": [
             r"(^|/)ps2_runtime\.h$",
-            r"(^|/)ps2_memory\.h$",
+            r"(^|/)ps2_memory\.(h|hpp|cpp)$",
             r"(^|/)ps2_syscalls\.h$",
+            r"(^|/)ps2_log\.(h|hpp|cpp)$",
             r"(^|/)ee_scheduler\.(h|hpp|cpp)$",
             r"(^|/)EeScheduler\.(h|hpp|cpp)$",
             r"(^|/)ps2_clock\.(h|hpp|cpp)$",
             r"(^|/)ps2_dma\.(h|hpp|cpp)$",
-            r"^patches/ps2recomp-ee-(alarm-preemption|callback-stacks|event-batch|main-thread-boot-priority|short-deadline-wait|fast-deadline-poll|fast-dispatch|fast-event-poll|fast-timer-step|monotonic-pacing)\.patch$",
+            r"^patches/ps2recomp-ee-(alarm-preemption|callback-stacks|event-batch|main-thread-boot-priority|short-deadline-wait|fast-deadline-poll|fast-dispatch|fast-event-poll|fast-timer-step|fast-checkpoint|fast-checkpoint-ipu|monotonic-pacing)\.patch$",
+            r"^patches/ps2recomp-dma-pool-gs-notify\.patch$",
+            r"^patches/ps2recomp-ps2-log-fast\.patch$",
             r"^patches/ps2recomp-msvc-vu-ltcg\.patch$",
             r"(^|/)CMakeLists\.txt$",
         ],
@@ -249,11 +357,13 @@ RULES = [
             r"(^|/)ps2_ipu.*\.(h|hpp|cpp|c)$",
             r"(^|/)ipu_.*\.(h|hpp|cpp|c)$",
             r"^patches/ps2recomp-(ipu|ee-ipu)-.*\.patch$",
+            r"^patches/ps2recomp-ferry-zero-underrun\.patch$",
             r"^local/whole-vu-operation/ee-agent/",
             r"^local/ee-replay-turnaround/compare\.py$",
+            r"^local/testing-accel/ferry-(60-opt|zero-underrun)/",
         ],
-        "tests": ["ee_ipu_offline", "checkpoint_selftest", "short_diary_native"],
-        "rationale": "EE/IPU FIFO or deadline change: run offline FIFO equivalence and ferry RGBA/PCM parity plus checkpoint selftest before native replay.",
+        "tests": ["ee_ipu_offline", "ipu_sse2_diff", "ferry_opt_parity", "checkpoint_selftest", "short_diary_native"],
+        "rationale": "EE/IPU FIFO, SSE2 decoder, or Ferry timing change: run offline FIFO equivalence, IPU SSE2 diff, Ferry opt parity, and checkpoint selftest before native replay.",
         "expand_all": False,
     },
     {
@@ -265,10 +375,40 @@ RULES = [
             r"^patches/ps2recomp-(gs|gif)-.*\.patch$",
             r"^tests/gs-frame-smoke/",
             r"^local/gpu-coherence/",
-            r"^local/testing-accel/gs-(cpu-opt|frontend-opt)/",
+            r"^local/testing-accel/gs-(cpu-opt|frontend-opt|present-fix)/",
+            r"^local/testing-accel/combined-offline-diff/",
         ],
-        "tests": ["gs_ordered_replay", "gs_multi_tri_bench", "gs_cpu_opt_bench", "checkpoint_selftest"],
-        "rationale": "GS/GIF/Vulkan change: run ordered CPU GS replay, texture coherence, copied-page checkpoint, multi-tri/raster parity checks, and checkpoint selftest.",
+        "tests": [
+            "gs_ordered_replay",
+            "gs_present_sync",
+            "gs_notify_stress",
+            "gs_multi_tri_bench",
+            "gs_cpu_opt_bench",
+            "checkpoint_selftest",
+        ],
+        "rationale": "GS/GIF/Vulkan change: run ordered CPU GS replay, async present sync, GS notify stress, multi-tri/raster parity checks, and checkpoint selftest.",
+        "expand_all": False,
+    },
+    {
+        "name": "audio_stream",
+        "patterns": [
+            r"(^|/)ps2_audio_stream\.(h|hpp|cpp)$",
+            r"^patches/ps2recomp-boot-audio-drops\.patch$",
+            r"^local/testing-accel/boot-audio-fix/",
+        ],
+        "tests": ["boot_audio_drops", "iop_ctest"],
+        "rationale": "SPU2 audio stream or boot drop accounting change: run boot audio ring tests and Release IOP CTest suites.",
+        "expand_all": False,
+    },
+    {
+        "name": "pad_input",
+        "patterns": [
+            r"(^|/)ps2_pad\.(h|hpp|cpp)$",
+            r"^patches/ps2recomp-pad-wasd-analog\.patch$",
+            r"^local/testing-accel/pad-wasd-fix/",
+        ],
+        "tests": ["ps2_pad_wasd", "iop_ctest"],
+        "rationale": "PS2 pad/WASD input mapping change: run ps2_pad Release checks and Release IOP CTest suites.",
         "expand_all": False,
     },
     {
@@ -282,8 +422,17 @@ RULES = [
             r"^local/whole-vu-operation/coordinator/(run-diary-short|freeze-diary-pad)\.py$",
             r"^local/whole-vu-operation/gpu-agent/diary-short/",
         ],
-        "tests": ["iop_ctest", "gs_ordered_replay", "short_diary_native"],
-        "rationale": "IOP/PADMAN/SIO2/CDVD/SIF or diary input/capture change: run all five Release IOP CTest suites, diary-short comparator checks, and short native diary replay.",
+        "tests": ["iop_ctest", "ps2_pad_wasd", "gs_ordered_replay", "short_diary_native"],
+        "rationale": "IOP/PADMAN/SIO2/CDVD/SIF or diary input/capture change: run all five Release IOP CTest suites, ps2_pad checks, diary-short comparator checks, and short native diary replay.",
+        "expand_all": False,
+    },
+    {
+        "name": "stall_diag",
+        "patterns": [
+            r"^local/testing-accel/stall-diag/",
+        ],
+        "tests": ["capture_stall_selftest"],
+        "rationale": "Stall diagnostic harness change: run capture_stall.py --self-test.",
         "expand_all": False,
     },
     {
@@ -537,10 +686,105 @@ def _resolve_argv(argv_template: list[str], root: Path) -> list[str]:
     return out
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _tracked_files_for_suite(spec: dict) -> list[str]:
+    tracked: set[str] = set()
+    entry_rel = spec.get("entry_path")
+    if entry_rel:
+        tracked.add(normalize_path(entry_rel))
+    for exe_rel, src_rels in spec.get("freshness_pairs") or []:
+        tracked.add(normalize_path(exe_rel))
+        for src_rel in src_rels:
+            tracked.add(normalize_path(src_rel))
+    for extra in spec.get("cache_inputs") or []:
+        tracked.add(normalize_path(extra))
+    return sorted(tracked)
+
+
+def compute_suite_fingerprint(spec: dict, root: Path = PORT_ROOT) -> str:
+    """Content-addressed SHA-256 over command, required_output, executable, and tracked input files."""
+    h = hashlib.sha256()
+    meta = json.dumps(
+        {
+            "argv": spec.get("argv") or [],
+            "required_output": spec.get("required_output") or "",
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+    h.update(meta)
+    h.update(b"\0")
+    for rel in _tracked_files_for_suite(spec):
+        p = root / rel
+        h.update(rel.encode("utf-8"))
+        h.update(b"=")
+        if p.is_file():
+            h.update(_sha256_file(p).encode("ascii"))
+        else:
+            h.update(b"MISSING")
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def load_cache(cache_path: Path) -> dict:
+    if not cache_path.is_file():
+        return {"version": 1, "entries": {}}
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("entries"), dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"version": 1, "entries": {}}
+
+
+def save_cache(cache_path: Path, cache: dict) -> None:
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(cache, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp_path, cache_path)
+
+
+def _execute_one_suite(name: str, spec: dict, root: Path) -> dict:
+    argv = _resolve_argv(spec["argv"], root)
+    tc = time.perf_counter()
+    proc = subprocess.run(
+        argv,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    dt = time.perf_counter() - tc
+    combined = (proc.stdout + "\n" + proc.stderr).strip()
+    req_sub = spec.get("required_output")
+    sub_ok = (not req_sub) or (req_sub in combined)
+    ok = (proc.returncode == 0) and sub_ok
+    tail = combined.splitlines()[-2:] if combined else []
+    return {
+        "name": name,
+        "passed": ok,
+        "exit_code": proc.returncode,
+        "elapsed_s": round(dt, 4),
+        "required_output_matched": sub_ok,
+        "cached": False,
+        "output_tail": tail,
+    }
+
+
 def run_selected_suites(
     selected_entries: list[dict],
     registry: dict[str, dict] | None = None,
     root: Path = PORT_ROOT,
+    parallel: bool = False,
+    max_workers: int | None = None,
+    cache_path: Path | None = None,
 ) -> dict:
     reg = registry if registry is not None else SUITES
     t_total_start = time.perf_counter()
@@ -552,12 +796,49 @@ def run_selected_suites(
 
     unavailable = [e for e in offline_entries if e["status"] != "available"]
     stale = [e for e in offline_entries if e["freshness"] == "stale_binary"]
+
+    cache = load_cache(cache_path) if cache_path is not None else None
+    fingerprints: dict[str, str] = {}
+    cached_results: dict[str, dict] = {}
+    to_run: list[dict] = []
+
+    if not unavailable and not stale:
+        for entry in offline_entries:
+            name = entry["name"]
+            spec = reg[name]
+            if cache is not None:
+                fp = compute_suite_fingerprint(spec, root=root)
+                fingerprints[name] = fp
+                prev = cache["entries"].get(name)
+                if (
+                    isinstance(prev, dict)
+                    and prev.get("fingerprint") == fp
+                    and prev.get("exit_code") == 0
+                    and prev.get("passed") is True
+                    and prev.get("required_output_matched") is True
+                ):
+                    cached_results[name] = {
+                        "name": name,
+                        "passed": True,
+                        "exit_code": 0,
+                        "elapsed_s": 0.0,
+                        "cached_elapsed_s": prev.get("elapsed_s", 0.0),
+                        "required_output_matched": True,
+                        "cached": True,
+                        "output_tail": prev.get("output_tail", []),
+                    }
+                    continue
+            to_run.append(entry)
+
     setup_s = time.perf_counter() - t_setup_start
 
     if unavailable:
         return {
             "passed": False,
             "reason": "missing_command",
+            "parallel": parallel,
+            "cache_hits": 0,
+            "cache_misses": 0,
             "setup_s": round(setup_s, 4),
             "execution_s": 0.0,
             "total_s": round(time.perf_counter() - t_total_start, 4),
@@ -574,6 +855,9 @@ def run_selected_suites(
         return {
             "passed": False,
             "reason": "stale_binary",
+            "parallel": parallel,
+            "cache_hits": 0,
+            "cache_misses": 0,
             "setup_s": round(setup_s, 4),
             "execution_s": 0.0,
             "total_s": round(time.perf_counter() - t_total_start, 4),
@@ -587,32 +871,47 @@ def run_selected_suites(
         }
 
     t_exec_start = time.perf_counter()
+    executed_map: dict[str, dict] = {}
+    if parallel and len(to_run) > 1:
+        workers = max_workers or min(len(to_run), max(2, min(8, os.cpu_count() or 4)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {
+                pool.submit(_execute_one_suite, e["name"], reg[e["name"]], root): e["name"]
+                for e in to_run
+            }
+            for fut in as_completed(futs):
+                res = fut.result()
+                executed_map[res["name"]] = res
+    else:
+        for entry in to_run:
+            res = _execute_one_suite(entry["name"], reg[entry["name"]], root)
+            executed_map[res["name"]] = res
+
     results: list[dict] = []
     for entry in offline_entries:
-        spec = reg[entry["name"]]
-        argv = _resolve_argv(spec["argv"], root)
-        tc = time.perf_counter()
-        proc = subprocess.run(
-            argv,
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        dt = time.perf_counter() - tc
-        combined = (proc.stdout + "\n" + proc.stderr).strip()
-        req_sub = spec.get("required_output")
-        sub_ok = (not req_sub) or (req_sub in combined)
-        ok = (proc.returncode == 0) and sub_ok
-        tail = combined.splitlines()[-2:] if combined else []
-        results.append({
-            "name": entry["name"],
-            "passed": ok,
-            "exit_code": proc.returncode,
-            "elapsed_s": round(dt, 4),
-            "required_output_matched": sub_ok,
-            "output_tail": tail,
-        })
+        name = entry["name"]
+        if name in cached_results:
+            results.append(cached_results[name])
+        else:
+            res = executed_map[name]
+            results.append(res)
+            if cache is not None:
+                if res["passed"] and res["exit_code"] == 0:
+                    cache["entries"][name] = {
+                        "fingerprint": fingerprints[name],
+                        "exit_code": 0,
+                        "required_output_matched": res["required_output_matched"],
+                        "passed": True,
+                        "elapsed_s": res["elapsed_s"],
+                        "output_tail": res["output_tail"],
+                        "cached_at": round(time.time(), 3),
+                    }
+                else:
+                    cache["entries"].pop(name, None)
+
+    if cache is not None and cache_path is not None and to_run:
+        save_cache(cache_path, cache)
+
     execution_s = time.perf_counter() - t_exec_start
     total_s = time.perf_counter() - t_total_start
 
@@ -620,6 +919,9 @@ def run_selected_suites(
     return {
         "passed": verdict["passed"],
         "reason": verdict["reason"],
+        "parallel": parallel,
+        "cache_hits": len(cached_results),
+        "cache_misses": len(to_run),
         "setup_s": round(setup_s, 4),
         "execution_s": round(execution_s, 4),
         "total_s": round(total_s, 4),
@@ -676,7 +978,14 @@ def run_self_test() -> dict:
         {
             "name": "gs_multi_tri_batch",
             "paths": ["patches/ps2recomp-gs-multi-tri-batch.patch"],
-            "must_include": ["gs_ordered_replay", "gs_multi_tri_bench", "gs_cpu_opt_bench", "checkpoint_selftest"],
+            "must_include": [
+                "gs_ordered_replay",
+                "gs_present_sync",
+                "gs_notify_stress",
+                "gs_multi_tri_bench",
+                "gs_cpu_opt_bench",
+                "checkpoint_selftest",
+            ],
             "must_exclude": ["vu1_offline", "ee_ipu_offline", "iop_ctest", "short_diary_native"],
             "expect_uncovered": [],
             "expect_expanded": False,
@@ -684,7 +993,7 @@ def run_self_test() -> dict:
         {
             "name": "ipu_only",
             "paths": ["local/whole-vu-operation/ee-agent/ipu-bulk-scratch/ferry-parity/check.py"],
-            "must_include": ["ee_ipu_offline", "checkpoint_selftest", "short_diary_native"],
+            "must_include": ["ee_ipu_offline", "ipu_sse2_diff", "ferry_opt_parity", "checkpoint_selftest", "short_diary_native"],
             "must_exclude": ["vu1_offline", "iop_ctest", "full_integration"],
             "expect_uncovered": [],
             "expect_expanded": False,
@@ -692,8 +1001,55 @@ def run_self_test() -> dict:
         {
             "name": "gs_only",
             "paths": ["patches/ps2recomp-gs-ct32-upload.patch", "local/gpu-coherence/gs_texture_coherence.cpp"],
-            "must_include": ["gs_ordered_replay", "gs_multi_tri_bench", "gs_cpu_opt_bench", "checkpoint_selftest"],
+            "must_include": [
+                "gs_ordered_replay",
+                "gs_present_sync",
+                "gs_notify_stress",
+                "gs_multi_tri_bench",
+                "gs_cpu_opt_bench",
+                "checkpoint_selftest",
+            ],
             "must_exclude": ["vu1_offline", "ee_ipu_offline", "iop_ctest", "short_diary_native"],
+            "expect_uncovered": [],
+            "expect_expanded": False,
+        },
+        {
+            "name": "gs_present_sync_cpp",
+            "paths": ["ps2xRuntime/src/runtime/gs/gs_cpu_backend.cpp", "patches/ps2recomp-gs-async-present-sync.patch"],
+            "must_include": ["gs_ordered_replay", "gs_present_sync", "gs_notify_stress"],
+            "must_exclude": ["vu1_offline", "iop_ctest", "boot_audio_drops"],
+            "expect_uncovered": [],
+            "expect_expanded": False,
+        },
+        {
+            "name": "boot_audio_stream",
+            "paths": ["ps2xRuntime/src/runtime/ps2_audio_stream.cpp", "patches/ps2recomp-boot-audio-drops.patch"],
+            "must_include": ["boot_audio_drops", "iop_ctest"],
+            "must_exclude": ["vu1_offline", "gs_ordered_replay", "full_integration"],
+            "expect_uncovered": [],
+            "expect_expanded": False,
+        },
+        {
+            "name": "pad_wasd_analog",
+            "paths": ["ps2xRuntime/src/runtime/ps2_pad.cpp", "patches/ps2recomp-pad-wasd-analog.patch"],
+            "must_include": ["ps2_pad_wasd", "iop_ctest"],
+            "must_exclude": ["vu1_offline", "gs_ordered_replay", "full_integration"],
+            "expect_uncovered": [],
+            "expect_expanded": False,
+        },
+        {
+            "name": "ferry_zero_underrun_patch",
+            "paths": ["patches/ps2recomp-ferry-zero-underrun.patch", "ps2xRuntime/src/runtime/ps2_ipu.cpp"],
+            "must_include": ["ee_ipu_offline", "ipu_sse2_diff", "ferry_opt_parity", "checkpoint_selftest"],
+            "must_exclude": ["vu1_offline", "iop_ctest", "full_integration"],
+            "expect_uncovered": [],
+            "expect_expanded": False,
+        },
+        {
+            "name": "stall_diag_script",
+            "paths": ["local/testing-accel/stall-diag/capture_stall.py"],
+            "must_include": ["capture_stall_selftest"],
+            "must_exclude": ["vu1_offline", "gs_ordered_replay", "full_integration"],
             "expect_uncovered": [],
             "expect_expanded": False,
         },
@@ -708,7 +1064,7 @@ def run_self_test() -> dict:
         {
             "name": "iop_padman",
             "paths": ["patches/ps2recomp-iop-sio2-start-reply.patch"],
-            "must_include": ["iop_ctest", "gs_ordered_replay", "short_diary_native"],
+            "must_include": ["iop_ctest", "ps2_pad_wasd", "gs_ordered_replay", "short_diary_native"],
             "must_exclude": ["vu1_offline", "ee_ipu_offline", "full_integration"],
             "expect_uncovered": [],
             "expect_expanded": False,
@@ -735,6 +1091,17 @@ def run_self_test() -> dict:
             "must_include": ALL_OFFLINE,
             "must_exclude": ["full_integration"],
             "expect_uncovered": ["mystery/new_subsystem.cpp"],
+            "expect_expanded": True,
+        },
+        {
+            "name": "all_repo_patches_covered",
+            "paths": sorted(
+                normalize_path(str(p.relative_to(PORT_ROOT)))
+                for p in (PORT_ROOT / "patches").glob("*.patch")
+            ),
+            "must_include": ALL_OFFLINE,
+            "must_exclude": [],
+            "expect_uncovered": [],
             "expect_expanded": True,
         },
     ]
@@ -892,6 +1259,62 @@ def run_self_test() -> dict:
             "exit_code": r_fail["results"][0]["exit_code"] if r_fail["results"] else None,
         }
 
+        # (f) Content-hash cache hit and 1-byte mutation invalidation (even with mtime restored)
+        cache_file = tmp_root / "manifest_cache.json"
+        run_log = tmp_root / "runs.log"
+        input_data = tmp_root / "input.bin"
+        input_data.write_bytes(b"ABCD1234")
+        probe_script = tmp_root / "cache_probe.py"
+        probe_script.write_text(
+            "from pathlib import Path\n"
+            "with Path('runs.log').open('a', encoding='utf-8') as f:\n"
+            "    f.write('run\\n')\n"
+            "print('CACHE_PROBE_OK')\n",
+            encoding="utf-8",
+        )
+        cache_reg = {
+            "cache_probe": {
+                "kind": "runnable_offline",
+                "tier": "offline",
+                "est_s": 0.1,
+                "entry_path": "cache_probe.py",
+                "argv": ["{python}", "-B", "cache_probe.py"],
+                "freshness_pairs": [],
+                "cache_inputs": ["input.bin"],
+                "required_output": "CACHE_PROBE_OK",
+            }
+        }
+        entry_list = [inspect_suite("cache_probe", cache_reg["cache_probe"], root=tmp_root)]
+        r_cold = run_selected_suites(entry_list, registry=cache_reg, root=tmp_root, cache_path=cache_file)
+        runs_after_cold = len(run_log.read_text(encoding="utf-8").splitlines())
+        r_warm = run_selected_suites(entry_list, registry=cache_reg, root=tmp_root, cache_path=cache_file)
+        runs_after_warm = len(run_log.read_text(encoding="utf-8").splitlines())
+        # Mutate 1 byte of tracked input and restore original mtime to prove content-hash check
+        orig_st = input_data.stat()
+        input_data.write_bytes(b"ABCD1235")
+        os.utime(input_data, (orig_st.st_atime, orig_st.st_mtime))
+        r_mut = run_selected_suites(entry_list, registry=cache_reg, root=tmp_root, cache_path=cache_file)
+        runs_after_mut = len(run_log.read_text(encoding="utf-8").splitlines())
+        negatives["cache_invalidation_1byte"] = {
+            "passed": (
+                r_cold["passed"]
+                and r_cold["cache_hits"] == 0
+                and r_cold["cache_misses"] == 1
+                and runs_after_cold == 1
+                and r_warm["passed"]
+                and r_warm["cache_hits"] == 1
+                and r_warm["cache_misses"] == 0
+                and runs_after_warm == 1
+                and r_mut["passed"]
+                and r_mut["cache_hits"] == 0
+                and r_mut["cache_misses"] == 1
+                and runs_after_mut == 2
+            ),
+            "runs_cold": runs_after_cold,
+            "runs_warm": runs_after_warm,
+            "runs_after_1byte_mut": runs_after_mut,
+        }
+
     negatives_ok = all(v["passed"] for v in negatives.values())
     all_ok = mapping_ok and live_verify["passed"] and negatives_ok
     return {
@@ -916,6 +1339,14 @@ def main():
                         help="Verify all runnable_offline commands exist and are fresh (non-zero on missing/stale)")
     parser.add_argument("--run", action="store_true",
                         help="Execute all selected runnable_offline checks with freshness and completion verification")
+    parser.add_argument("--parallel", action="store_true",
+                        help="Run independent runnable_offline suites concurrently with ThreadPoolExecutor")
+    parser.add_argument("--jobs", type=int, default=None,
+                        help="Max worker threads when --parallel is enabled")
+    parser.add_argument("--cache", type=str, default=None,
+                        help="Path to SHA-256 content-addressed manifest cache JSON")
+    parser.add_argument("--brief", action="store_true",
+                        help="Emit token-efficient 1-line-per-suite summary")
     parser.add_argument("--json", action="store_true", help="Print JSON output")
     args = parser.parse_args()
 
@@ -923,6 +1354,12 @@ def main():
         res = run_self_test()
         if args.json:
             print(json.dumps(res, indent=2))
+        elif args.brief:
+            st = "PASS" if res["passed"] else "FAIL"
+            print(
+                f"SELFTEST {st} map={res['scenarios_passed']}/{res['scenarios_total']} "
+                f"reg={res['live_registry_verified']} neg={res['negatives_passed']}/{res['negatives_total']}"
+            )
         else:
             for s in res["scenarios"]:
                 status = "PASS" if s["passed"] else "FAIL"
@@ -945,6 +1382,13 @@ def main():
         ver = verify_commands()
         if args.json:
             print(json.dumps(ver, indent=2))
+        elif args.brief:
+            st = "PASS" if ver["passed"] else "FAIL"
+            print(f"VERIFY {st} {ver['runnable_offline_count']}/{ver['checked_count']} offline")
+            for u in ver["unavailable_offline"]:
+                print(f"MISSING {u['name']} {','.join(u['missing_paths'])}")
+            for s in ver["stale_offline"]:
+                print(f"STALE {s['name']}")
         else:
             print(
                 f"Verify commands: {'PASS' if ver['passed'] else 'FAIL'} "
@@ -972,24 +1416,54 @@ def main():
             sys.exit(1)
 
     if args.run:
-        run_res = run_selected_suites(out["selected_tests"])
+        cache_path = Path(args.cache) if args.cache else None
+        run_res = run_selected_suites(
+            out["selected_tests"],
+            parallel=args.parallel,
+            max_workers=args.jobs,
+            cache_path=cache_path,
+        )
         out["execution"] = run_res
         if args.json:
             print(json.dumps(out, indent=2))
+        elif args.brief:
+            st = "PASS" if run_res["passed"] else "FAIL"
+            passed_n = sum(1 for r in run_res["results"] if r["passed"])
+            total_n = len(run_res["expected_test_ids"])
+            print(
+                f"RUN {st} {passed_n}/{total_n} cached={run_res['cache_hits']} "
+                f"wall={run_res['total_s']}s"
+            )
+            for r in run_res["results"]:
+                rst = "PASS" if r["passed"] else "FAIL"
+                tag = " cached" if r.get("cached") else f" {r['elapsed_s']}s"
+                rc = "" if r["passed"] else f" rc={r['exit_code']}"
+                print(f"{rst} {r['name']}{tag}{rc}")
+            if run_res["deferred"]:
+                print("DEFERRED " + ",".join(d["name"] for d in run_res["deferred"]))
         else:
             print(
                 f"Run: {'PASS' if run_res['passed'] else 'FAIL'} reason={run_res['reason']} "
+                f"parallel={run_res['parallel']} cached={run_res['cache_hits']}/{len(run_res['expected_test_ids'])} "
                 f"setup={run_res['setup_s']}s exec={run_res['execution_s']}s total={run_res['total_s']}s"
             )
             for r in run_res["results"]:
                 st = "PASS" if r["passed"] else "FAIL"
-                print(f"  [{st}] {r['name']} ({r['elapsed_s']}s, exit={r['exit_code']})")
+                tag = "cached" if r.get("cached") else f"{r['elapsed_s']}s"
+                print(f"  [{st}] {r['name']} ({tag}, exit={r['exit_code']})")
+                for line in r.get("output_tail") or []:
+                    print(f"      {line}")
             if run_res["deferred"]:
                 print("  Deferred (non-offline):", ", ".join(f"{d['name']}[{d['kind']}]" for d in run_res["deferred"]))
         sys.exit(0 if run_res["passed"] else 1)
 
     if args.json:
         print(json.dumps(out, indent=2))
+    elif args.brief:
+        off_n = sum(1 for e in out["selected_tests"] if e["kind"] == "runnable_offline")
+        print(f"SELECT {len(out['selected_names'])} ({off_n} offline, ~{out['estimated_offline_s']}s): " + (",".join(out["selected_names"]) or "none"))
+        if out["uncovered_paths"]:
+            print("UNCOVERED " + ",".join(out["uncovered_paths"]))
     else:
         print("Selected:", ", ".join(out["selected_names"]) or "(none)")
         print("Skipped:", ", ".join(out["skipped_tests"]) or "(none)")
