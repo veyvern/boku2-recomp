@@ -799,7 +799,7 @@ and diary save/load remain untested.
 
 ### Opt-in runtime performance patches
 
-Apply these eighteen patches sequentially after the baseline runtime patches above
+Apply these twenty patches sequentially after the baseline runtime patches above
 on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 
 1. [`ps2recomp-gs-fast-path1.patch`](../patches/ps2recomp-gs-fast-path1.patch) — opt-in `PS2X_FAST_PATH1=1`: packet-level GS staging, double-buffered `FastCommand` vector, lock-free `RunQueue()`.
@@ -820,5 +820,7 @@ on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 16. [`ps2recomp-dma-pool-gs-notify.patch`](../patches/ps2recomp-dma-pool-gs-notify.patch) — opt-in `PS2X_FAST_DMA_POOL=1` and `PS2X_FAST_GS_NOTIFY=1`: thread-local `PendingTransfer::chainData` buffer pool in `ps2_memory.cpp` and mutex-protected `workerWaiting` conditional `cv.notify_one()` in `gs_cpu_backend.cpp` (requires patches 1–6 and 9–15).
 17. [`ps2recomp-ee-fast-checkpoint-ipu.patch`](../patches/ps2recomp-ee-fast-checkpoint-ipu.patch) — keeps `PS2X_FAST_CHECKPOINT=1` active during Ferry FMV once `ipuPendingCycles == 0` after `advanceEeTimers()` drains released IPU output (requires patches 9–16).
 18. [`ps2recomp-boot-audio-drops.patch`](../patches/ps2recomp-boot-audio-drops.patch) — opt-in `PS2X_PACE_BOOT_SPU=1`: paces host audio ring pushes during initial all-zero IRX boot silence (`vsync 0..300`) while keeping `PS2X_AUDIO_CAPTURE` bit-exact and latching normal playback on the first non-zero sample.
+19. [`ps2recomp-ps2-log-fast.patch`](../patches/ps2recomp-ps2-log-fast.patch) — startup-cached `detail::g_trace_calls_enabled` with `noinline` `log_entry_slow`/`log_exit_slow` in `ps2_log.h` (eliminates per-call TLS guard + stack cookie overhead when `PS2X_TRACE_CALLS` is disabled).
+20. [`ps2recomp-ipu-sse2-fast.patch`](../patches/ps2recomp-ipu-sse2-fast.patch) — zero-header-change SSE2 `emitMacroblock`, IEEE-754 bit-exact SSE2 `double` IDCT (`cosineT`, zero-row/coeff skip), and `_byteswap_uint64` bitstream reads in `ps2_ipu.cpp` (requires patch 8).
 
 All opt-in toggles default to OFF (`0`), preserving baseline behavior until explicitly enabled in the launch environment.
