@@ -799,7 +799,7 @@ and diary save/load remain untested.
 
 ### Opt-in runtime performance patches
 
-Apply these twenty-one patches sequentially after the baseline runtime patches above
+Apply these twenty-four patches sequentially after the baseline runtime patches above
 on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 
 1. [`ps2recomp-gs-fast-path1.patch`](../patches/ps2recomp-gs-fast-path1.patch) — opt-in `PS2X_FAST_PATH1=1`: packet-level GS staging, double-buffered `FastCommand` vector, lock-free `RunQueue()`.
@@ -823,5 +823,8 @@ on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 19. [`ps2recomp-ps2-log-fast.patch`](../patches/ps2recomp-ps2-log-fast.patch) — startup-cached `detail::g_trace_calls_enabled` with `noinline` `log_entry_slow`/`log_exit_slow` in `ps2_log.h` (eliminates per-call TLS guard + stack cookie overhead when `PS2X_TRACE_CALLS` is disabled).
 20. [`ps2recomp-ipu-sse2-fast.patch`](../patches/ps2recomp-ipu-sse2-fast.patch) — zero-header-change SSE2 `emitMacroblock`, IEEE-754 bit-exact SSE2 `double` IDCT (`cosineT`, zero-row/coeff skip), and `_byteswap_uint64` bitstream reads in `ps2_ipu.cpp` (requires patch 8).
 21. [`ps2recomp-ferry-zero-underrun.patch`](../patches/ps2recomp-ferry-zero-underrun.patch) — hoisted `EeScheduler` env flags, inlined `fastCkpt` dispatch fast path in `EeScheduler::run()`, fast `<0x20000000` `translateAddress`, zero-alloc `processToScratchpadChain`, and bulk quadword `pullToIpu`/`serviceIpuDma` (requires patches 9–17).
+22. [`ps2recomp-gs-async-present-sync.patch`](../patches/ps2recomp-gs-async-present-sync.patch) — executes `SnapshotVramNow()` in exact FIFO order on `gs-thread` via `FastCmdKind::Present` (and legacy `CaptureFrame` fallback) so `Present()` never reads live VRAM mid-draw or mid-clear under `PS2X_GS_ASYNC=1` (requires patches 1–6 and 16).
+23. [`ps2recomp-gs-gouraud-rounding.patch`](../patches/ps2recomp-gs-gouraud-rounding.patch) — rounds Gouraud `r,g,b,a,fog` barycentric interpolation (`+ 0.5f`) in all three `DrawTriangle` paths in `gs_cpu_backend.cpp`, fixing `127.99999f -> 127` alpha truncation that skipped Z-buffer writes (`ATST=GEQUAL, AREF=0x80, AFAIL=RGB_ONLY`) on 3D characters (requires patch 22).
+24. [`ps2recomp-pad-wasd-analog.patch`](../patches/ps2recomp-pad-wasd-analog.patch) — maps `WASD`/Arrow keys to both digital D-Pad and Left Analog Stick (`data[6]`/`data[7]`) in `ps2_pad.cpp` and merges keyboard input even when a gamepad is connected and idle.
 
 All opt-in toggles default to OFF (`0`), preserving baseline behavior until explicitly enabled in the launch environment.

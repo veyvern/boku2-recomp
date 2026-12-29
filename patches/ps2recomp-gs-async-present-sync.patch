@@ -1,0 +1,277 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index d6bba5d..80790bb 100644
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -76,6 +76,15 @@ namespace
+         WriteVram,
+         CaptureFrame,
+         Finish,
++        Present,
++    };
++
++    struct PresentSyncState
++    {
++        std::mutex mutex;
++        std::condition_variable cv;
++        bool done = false;
++        std::vector<uint8_t> snapshot;
+     };
+ 
+     struct MultiBatchMeta
+@@ -150,6 +159,7 @@ namespace
+             Payload() {}
+         } u;
+         std::vector<uint8_t> data;
++        std::shared_ptr<PresentSyncState> presentState;
+     };
+ 
+     struct FastQueueState
+@@ -180,6 +190,8 @@ namespace
+         std::atomic<uint64_t> completed{0u};
+         std::atomic<uint32_t> waiters{0u};
+         std::atomic<uint64_t> backpressureWaits{0u};
++        std::atomic<uint64_t> capturedVsync{0u};
++        std::atomic<bool> hasCapture{false};
+ 
+         FastQueueState()
+         {
+@@ -309,6 +321,35 @@ namespace
+             if (shouldNotify)
+                 queueReady.notify_one();
+         }
++
++        // Enqueues a FIFO Present snapshot directly onto queue (never touches staged/stagedVerts).
++        bool enqueuePresent(std::shared_ptr<PresentSyncState> state, uint64_t requestVsync, bool &useCaptured)
++        {
++            useCaptured = false;
++            bool shouldNotify = false;
++            {
++                std::lock_guard<std::mutex> lock(queueMutex);
++                if (stop || !asyncEnabled)
++                    return false;
++                const bool haveCap = hasCapture.load(std::memory_order_acquire);
++                const bool behind = completed.load(std::memory_order_acquire) < submitted;
++                if (haveCap && (behind || (requestVsync != 0u && capturedVsync.load(std::memory_order_acquire) == requestVsync)))
++                {
++                    useCaptured = true;
++                    return false;
++                }
++                FastCommand cmd;
++                cmd.kind = FastCmdKind::Present;
++                cmd.presentState = std::move(state);
++                queue.push_back(std::move(cmd));
++                ++submitted;
++                shouldNotify = true;
++                workerWaiting = false;
++            }
++            if (shouldNotify)
++                queueReady.notify_one();
++            return true;
++        }
+     };
+ 
+     std::mutex g_fastQueueRegistryMutex;
+@@ -2904,7 +2945,8 @@ void GSCpuBackend::RunQueue()
+                     case FastCmdKind::LoadClut: category = kTimeClut; break;
+                     case FastCmdKind::BeginTransfer: category = kTimeTransfer; break;
+                     case FastCmdKind::UploadImage: category = kTimeUpload; break;
+-                    case FastCmdKind::CaptureFrame: category = kTimeCapture; break;
++                    case FastCmdKind::CaptureFrame:
++                    case FastCmdKind::Present: category = kTimeCapture; break;
+                     case FastCmdKind::ClearFramebuffer: category = kTimeClear; break;
+                     default: break;
+                     }
+@@ -2997,10 +3039,29 @@ void GSCpuBackend::RunQueue()
+                         if (command.u.finishCsr)
+                             command.u.finishCsr->fetch_or(0x2);
+                         break;
++                    case FastCmdKind::Present:
++                        if (command.presentState)
++                        {
++                            SnapshotVramNow(command.presentState->snapshot);
++                            {
++                                std::lock_guard<std::mutex> plock(command.presentState->mutex);
++                                command.presentState->done = true;
++                            }
++                            command.presentState->cv.notify_one();
++                        }
++                        break;
+                     }
+                 }
+                 catch (const std::exception &error)
+                 {
++                    if (command.kind == FastCmdKind::Present && command.presentState)
++                    {
++                        {
++                            std::lock_guard<std::mutex> plock(command.presentState->mutex);
++                            command.presentState->done = true;
++                        }
++                        command.presentState->cv.notify_one();
++                    }
+                     std::cerr << "[GS] command " << static_cast<int>(command.kind)
+                               << " failed on the GS thread: " << error.what() << std::endl;
+                 }
+@@ -3087,8 +3148,12 @@ void GSCpuBackend::RunQueue()
+                 std::cerr << "[GS] command " << static_cast<int>(command.kind) << " failed on the GS thread: " << error.what() << std::endl;
+             }
+             // Readers wait on completed commands, so batches still queued would hold them up needlessly.
+-            std::lock_guard<std::mutex> lock(m_queueMutex);
+-            ++m_queueCompleted;
++            {
++                std::lock_guard<std::mutex> lock(m_queueMutex);
++                ++m_queueCompleted;
++            }
++            if (command.kind == Command::Kind::CaptureFrame)
++                m_queueProgress.notify_all();
+         }
+         bool idle = false;
+         {
+@@ -3667,6 +3732,11 @@ void GSCpuBackend::CaptureFrameNow(const GSPresentationRequest &display)
+     std::lock_guard<std::mutex> lock(m_captureMutex);
+     m_capturedVram.swap(m_captureScratch);
+     m_capturedDisplay = display;
++    if (FastQueueState *fast = lookupFastQueue(this))
++    {
++        fast->capturedVsync.store(display.vsyncTick, std::memory_order_release);
++        fast->hasCapture.store(true, std::memory_order_release);
++    }
+     if (woodedLatchEnabled() && display.vsyncTick == 2251u)
+     {
+         fieldProbeDisplay = display;
+@@ -7576,39 +7646,108 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
+     // Snapshot local memory under the backend lock, then perform the expensive
+     // display conversion without holding the producer-side raster lock.
+     thread_local std::vector<uint8_t> snapshot;
++    snapshot.clear();
+     GSPresentationRequest shown = request;
+-    bool behind = false;
++    auto copyCapturedFrame = [&](bool requireCurrent) -> bool
++    {
++        std::lock_guard<std::mutex> lock(m_captureMutex);
++        if (m_capturedVram.empty())
++            return false;
++        if (requireCurrent && (request.vsyncTick == 0u || m_capturedDisplay.vsyncTick != request.vsyncTick))
++            return false;
++        snapshot = m_capturedVram;
++        shown.pmode = m_capturedDisplay.pmode;
++        shown.smode2 = m_capturedDisplay.smode2;
++        shown.dispfb1 = m_capturedDisplay.dispfb1;
++        shown.display1 = m_capturedDisplay.display1;
++        shown.dispfb2 = m_capturedDisplay.dispfb2;
++        shown.display2 = m_capturedDisplay.display2;
++        shown.bgcolor = m_capturedDisplay.bgcolor;
++        shown.vsyncTick = m_capturedDisplay.vsyncTick;
++        return true;
++    };
++
++    bool captured = false;
+     if (m_async)
+     {
+-        std::lock_guard<std::mutex> lock(m_queueMutex);
+-        behind = m_queueCompleted < m_queueSubmitted;
++        // Never read live m_vram concurrently with gs-thread while async is enabled.
++        // Prefer an exact vblank capture; otherwise enqueue a FIFO Present command on gs-thread.
++        captured = copyCapturedFrame(true);
++        if (!captured)
++        {
++            if (FastQueueState *fast = lookupFastQueue(this))
++            {
++                auto state = std::make_shared<PresentSyncState>();
++                bool useCaptured = false;
++                if (fast->enqueuePresent(state, request.vsyncTick, useCaptured))
++                {
++                    std::unique_lock<std::mutex> plock(state->mutex);
++                    if (state->cv.wait_for(plock, std::chrono::milliseconds(250), [&]() { return state->done; }))
++                    {
++                        snapshot.swap(state->snapshot);
++                        captured = !snapshot.empty();
++                    }
++                    else
++                    {
++                        captured = copyCapturedFrame(false);
++                    }
++                }
++                else if (useCaptured)
++                {
++                    captured = copyCapturedFrame(false);
++                }
++                else
++                {
++                    captured = copyCapturedFrame(false);
++                }
++            }
++            else
++            {
++                bool behind = false;
++                bool stopping = false;
++                {
++                    std::lock_guard<std::mutex> lock(m_queueMutex);
++                    stopping = m_queueStop;
++                    behind = m_queueCompleted < m_queueSubmitted;
++                }
++                if (behind || stopping)
++                    captured = copyCapturedFrame(false);
++                if (!captured && !stopping)
++                {
++                    uint64_t target = 0u;
++                    bool queued = false;
++                    {
++                        std::lock_guard<std::mutex> lock(m_queueMutex);
++                        if (!m_queueStop)
++                        {
++                            Command cmd{};
++                            cmd.kind = Command::Kind::CaptureFrame;
++                            cmd.display = request;
++                            m_queue.push_back(std::move(cmd));
++                            target = ++m_queueSubmitted;
++                            queued = true;
++                            if (bool *legacyWaiting = lookupLegacyWaiting(this))
++                                *legacyWaiting = false;
++                        }
++                    }
++                    if (queued)
++                    {
++                        m_queueReady.notify_one();
++                        std::unique_lock<std::mutex> lock(m_queueMutex);
++                        m_queueProgress.wait_for(lock, std::chrono::milliseconds(250),
++                                                 [this, target]() { return m_queueCompleted >= target || m_queueStop; });
++                    }
++                    captured = copyCapturedFrame(false);
++                }
++            }
++        }
+     }
+-    bool captured = false;
++    else
+     {
+-        // The capture taken at this vblank pairs the display registers with the memory the game had
+-        // finished drawing by then. Live memory races the EE: between building the request and copying
+-        // VRAM, the game can clear the buffer DISPFB still names (it clears the next draw buffer before
+-        // moving DISPFB off it), which showed as a black frame every few seconds in Mana Khemia's maps.
+-        // Only when nothing was queued since the vblank is live memory still the vblank state, unless
+-        // the GS thread is behind, in which case the previous capture is the newest consistent frame.
+-        std::lock_guard<std::mutex> lock(m_captureMutex);
+-        const bool captureIsCurrent = !m_capturedVram.empty() && m_capturedDisplay.vsyncTick == request.vsyncTick;
+-        if (!m_capturedVram.empty() && (captureIsCurrent || behind))
+-        {
+-            snapshot = m_capturedVram;
+-            shown.pmode = m_capturedDisplay.pmode;
+-            shown.smode2 = m_capturedDisplay.smode2;
+-            shown.dispfb1 = m_capturedDisplay.dispfb1;
+-            shown.display1 = m_capturedDisplay.display1;
+-            shown.dispfb2 = m_capturedDisplay.dispfb2;
+-            shown.display2 = m_capturedDisplay.display2;
+-            shown.bgcolor = m_capturedDisplay.bgcolor;
+-            shown.vsyncTick = m_capturedDisplay.vsyncTick;
+-            captured = true;
+-        }
+-    }
+-    if (!captured)
+-        SnapshotVramNow(snapshot);
++        captured = copyCapturedFrame(true);
++        if (!captured)
++            SnapshotVramNow(snapshot);
++    }
+     if (snapshot.empty())
+         return {};
+ 
