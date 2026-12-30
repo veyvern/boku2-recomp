@@ -298,17 +298,20 @@ SUITES: dict[str, dict] = {
     "gs_notify_stress": {
         "kind": "runnable_offline",
         "tier": "offline",
-        "est_s": 1.6,
-        "entry_path": "local/testing-accel/combined-offline-diff/test_gs_notify_stress.exe",
-        "argv": ["local/testing-accel/combined-offline-diff/test_gs_notify_stress.exe"],
+        "est_s": 22.0,
+        "entry_path": "local/testing-accel/combined-offline-diff/run_gs_stress.cmd",
+        "argv": ["cmd", "/c", "local/testing-accel/combined-offline-diff/run_gs_stress.cmd"],
         "freshness_pairs": [
             (
                 "local/testing-accel/combined-offline-diff/test_gs_notify_stress.exe",
                 ["local/testing-accel/combined-offline-diff/test_gs_notify_stress.cpp"],
             ),
         ],
-        "required_output": ": PASS",
-        "description": "GS notify stress test for DMA pool and GS thread wakeups (#0033/#0034)",
+        "inputs": [
+            "local/testing-accel/combined-offline-diff/run_gs_stress.cmd",
+        ],
+        "required_output": "--force-fault exited non-zero as expected",
+        "description": "GS notify stress test via run_gs_stress.cmd (FAST_PATH1=1/0, FAST_GS_NOTIFY=1, --force-fault) (#0033/#0034/#0045)",
     },
     "ps2_pad_wasd": {
         "kind": "runnable_offline",
@@ -773,10 +776,15 @@ def validate_execution(expected_ids: list[str], executed_results: list[dict]) ->
 
 def _resolve_argv(argv_template: list[str], root: Path) -> list[str]:
     out = []
+    is_cmd = bool(argv_template) and argv_template[0].lower() in ("cmd", "cmd.exe")
     for idx, token in enumerate(argv_template):
         if token == "{python}":
             out.append(sys.executable)
+        elif idx == 0 and is_cmd:
+            out.append(os.environ.get("COMSPEC", "cmd.exe"))
         elif idx == 0 and not Path(token).is_absolute():
+            out.append(str(root / token))
+        elif is_cmd and idx == 2 and not Path(token).is_absolute():
             out.append(str(root / token))
         else:
             out.append(token)

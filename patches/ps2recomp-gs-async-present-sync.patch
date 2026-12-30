@@ -135,9 +135,9 @@ index d6bba5d..80790bb 100644
 +        fast->capturedVsync.store(display.vsyncTick, std::memory_order_release);
 +        fast->hasCapture.store(true, std::memory_order_release);
 +    }
-     if (woodedLatchEnabled() && display.vsyncTick == 2251u)
-     {
-         fieldProbeDisplay = display;
+ }
+ 
+ GSTransferSnapshot GSCpuBackend::GetTransferSnapshotNow() const
 @@ -7576,39 +7646,108 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
      // Snapshot local memory under the backend lock, then perform the expensive
      // display conversion without holding the producer-side raster lock.

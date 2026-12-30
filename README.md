@@ -81,9 +81,9 @@ Use the pinned PS2Recomp revision and apply the port patches in the documented o
 ### Build and launch
 
 1. Clone this repository and check out pinned PS2Recomp revision `a25c97a4284aab547cbf6f50758238c8cf4ac827`.
-2. Apply the baseline runtime/IOP patches, then apply the 21 opt-in performance patches sequentially from [opt-in runtime performance patches](notes/native-startup.md#opt-in-runtime-performance-patches).
+2. Apply the baseline runtime/IOP patches, then apply the 24 opt-in performance and playability patches sequentially from [opt-in runtime performance patches](notes/native-startup.md#opt-in-runtime-performance-patches).
 3. Build Release x64 with Visual Studio / CMake (`ps2xRuntime`, `ps2xIOP`, and `ps2EntryRunner`).
-4. Place your own `SCPS_150.26` ELF, disc image (`my ps2 game.iso`), and writable `mc0/`/`mc1/` directories beside the runner, and launch with the verified opt-in environment flags:
+4. Place your own `SCPS_150.26` ELF and writable `mc0.ps2` (or `mc0/`/`mc1/` directories) beside the runner, pass the path to your own disc image (`my ps2 game.iso`), and launch with the verified opt-in environment flags:
 
 ```cmd
 set PS2X_GS_ASYNC=1
