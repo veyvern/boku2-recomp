@@ -1,0 +1,111 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index af995b1..db8c789 100644
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -1267,6 +1267,82 @@ namespace
+         return {(smode2 & 0x1ull) != 0ull, ((smode2 >> 1) & 0x1ull) != 0ull};
+     }
+ 
++    bool weave448iEnabled()
++    {
++        const char *v = std::getenv("PS2X_GS_WEAVE_448I");
++        return v && v[0] == '1' && v[1] == '\0';
++    }
++
++    struct Weave448iState
++    {
++        bool valid = false;
++        uint32_t width = 0u;
++        uint32_t height = 0u;
++        uint64_t smode2 = 0u;
++        std::vector<uint8_t> pixels;
++    };
++
++    std::mutex g_weave448iRegistryMutex;
++    std::unordered_map<const GSRasterBackend *, Weave448iState> g_weave448iRegistry;
++
++    void invalidateWeave448i(const GSRasterBackend *backend)
++    {
++        if (!backend)
++            return;
++        std::lock_guard<std::mutex> lock(g_weave448iRegistryMutex);
++        auto it = g_weave448iRegistry.find(backend);
++        if (it != g_weave448iRegistry.end())
++            it->second.valid = false;
++    }
++
++    void unregisterWeave448i(const GSRasterBackend *backend)
++    {
++        if (!backend)
++            return;
++        std::lock_guard<std::mutex> lock(g_weave448iRegistryMutex);
++        g_weave448iRegistry.erase(backend);
++    }
++
++    void applyWeave448i(const GSRasterBackend *backend, const GSPresentationRequest &shown, PresentationFrame &frame)
++    {
++        if (!weave448iEnabled() || !backend)
++            return;
++        const GSSmode2State smode2 = decodeSMode2(shown.smode2);
++        const bool expandFrame = smode2.interlaced && smode2.frameMode;
++        if (!expandFrame || frame.pixels.empty() || frame.width == 0u || frame.height < 2u)
++        {
++            invalidateWeave448i(backend);
++            return;
++        }
++        const size_t stride = kHostFrameWidth * 4u;
++        const size_t rowBytes = static_cast<size_t>(frame.width) * 4u;
++        if (static_cast<size_t>(frame.height) * stride > frame.pixels.size() || rowBytes > stride)
++        {
++            invalidateWeave448i(backend);
++            return;
++        }
++        std::lock_guard<std::mutex> lock(g_weave448iRegistryMutex);
++        Weave448iState &state = g_weave448iRegistry[backend];
++        if (!state.valid || state.width != frame.width || state.height != frame.height ||
++            state.smode2 != shown.smode2 || state.pixels.size() != frame.pixels.size())
++        {
++            state.pixels = frame.pixels;
++            state.width = frame.width;
++            state.height = frame.height;
++            state.smode2 = shown.smode2;
++            state.valid = true;
++            return;
++        }
++        const uint32_t parity = static_cast<uint32_t>(shown.vsyncTick & 1ull);
++        for (uint32_t y = parity; y < frame.height; y += 2u)
++        {
++            std::memcpy(state.pixels.data() + static_cast<size_t>(y) * stride,
++                        frame.pixels.data() + static_cast<size_t>(y) * stride,
++                        rowBytes);
++        }
++        frame.pixels = state.pixels;
++    }
++
+     void normalizePresentationAlpha(std::vector<uint8_t> &pixels, uint32_t width, uint32_t height)
+     {
+         for (uint32_t y = 0; y < height; ++y)
+@@ -1732,6 +1808,7 @@ GSCpuBackend::~GSCpuBackend()
+     SetAsync(false);
+     unregisterFastQueue(this);
+     unregisterLegacyWaiting(this);
++    unregisterWeave448i(this);
+     // Workers must not outlive the batch they draw, nor the batch the backend that owns it.
+     std::lock_guard<std::mutex> lock(m_mutex);
+     WaitInFlightUnlocked();
+@@ -3506,6 +3583,7 @@ void GSCpuBackend::ResetUnlocked()
+     m_localToHostBuffer.clear();
+     m_localToHostReadPos = 0u;
+     m_uploadCarryBytes = 0u;
++    invalidateWeave448i(this);
+ }
+ 
+ void GSCpuBackend::SubmitNow(const GSPrimitiveBatch &batch)
+@@ -7754,6 +7832,7 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
+     thread_local GSCpuBackend snapshotBackend;
+     snapshotBackend.Initialize(snapshot.data(), static_cast<uint32_t>(snapshot.size()));
+     auto frame = snapshotBackend.PresentFromLocalMemory(shown);
++    applyWeave448i(this, shown, frame);
+     if (woodedLatchEnabled() && request.vsyncTick > 2280u)
+     {
+         GSPresentationRequest exactDisplay{};

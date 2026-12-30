@@ -799,7 +799,7 @@ and diary save/load remain untested.
 
 ### Opt-in runtime performance patches
 
-Apply these twenty-four patches sequentially after the baseline runtime patches above
+Apply these twenty-five patches sequentially after the baseline runtime patches above
 on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 
 1. [`ps2recomp-gs-fast-path1.patch`](../patches/ps2recomp-gs-fast-path1.patch) — opt-in `PS2X_FAST_PATH1=1`: packet-level GS staging, double-buffered `FastCommand` vector, lock-free `RunQueue()`.
@@ -826,5 +826,6 @@ on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 22. [`ps2recomp-gs-async-present-sync.patch`](../patches/ps2recomp-gs-async-present-sync.patch) — executes `SnapshotVramNow()` in exact FIFO order on `gs-thread` via `FastCmdKind::Present` (and legacy `CaptureFrame` fallback) so `Present()` never reads live VRAM mid-draw or mid-clear under `PS2X_GS_ASYNC=1` (requires patches 1–6 and 16).
 23. [`ps2recomp-gs-gouraud-rounding.patch`](../patches/ps2recomp-gs-gouraud-rounding.patch) — rounds Gouraud `r,g,b,a,fog` barycentric interpolation (`+ 0.5f`) in all three `DrawTriangle` paths in `gs_cpu_backend.cpp`, fixing `127.99999f -> 127` alpha truncation that skipped Z-buffer writes (`ATST=GEQUAL, AREF=0x80, AFAIL=RGB_ONLY`) on 3D characters (requires patch 22).
 24. [`ps2recomp-pad-wasd-analog.patch`](../patches/ps2recomp-pad-wasd-analog.patch) — maps `WASD`/Arrow keys to both digital D-Pad and Left Analog Stick (`data[6]`/`data[7]`) in `ps2_pad.cpp` and merges keyboard input even when a gamepad is connected and idle.
+25. [`ps2recomp-gs-weave-448i.patch`](../patches/ps2recomp-gs-weave-448i.patch) — opt-in `PS2X_GS_WEAVE_448I=1`: sidecar 640×448 interlaced field-weave buffer in `GSCpuBackend::Present()` weaving consecutive even/odd fields (`vsyncTick & 1`) when `smode2.interlaced && smode2.frameMode` (requires patch 23).
 
 All opt-in toggles default to OFF (`0`), preserving baseline behavior until explicitly enabled in the launch environment.
