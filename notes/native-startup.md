@@ -799,7 +799,7 @@ and diary save/load remain untested.
 
 ### Opt-in runtime performance patches
 
-Apply these twenty-eight patches sequentially after the baseline runtime patches above
+Apply these twenty-nine patches sequentially after the baseline runtime patches above
 on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 
 1. [`ps2recomp-gs-fast-path1.patch`](../patches/ps2recomp-gs-fast-path1.patch) — opt-in `PS2X_FAST_PATH1=1`: packet-level GS staging, double-buffered `FastCommand` vector, lock-free `RunQueue()`.
@@ -829,6 +829,7 @@ on the pinned PS2Recomp `a25c97a4284aab547cbf6f50758238c8cf4ac827` source tree:
 25. [`ps2recomp-gs-weave-448i.patch`](../patches/ps2recomp-gs-weave-448i.patch) — opt-in `PS2X_GS_WEAVE_448I=1`: sidecar 640×448 interlaced field-weave buffer in `GSCpuBackend::Present()` weaving consecutive even/odd fields (`vsyncTick & 1`) when `smode2.interlaced && smode2.frameMode` (requires patch 23; keep OFF by default because naive weaving causes horizontal combing on moving scenes).
 26. [`ps2recomp-gs-sprite-seam-fix.patch`](../patches/ps2recomp-gs-sprite-seam-fix.patch) — uses integer `XYOFFSET` (`>> 4`) with ceiling (`gsSpriteAxisCeil`, matching `DrawTriangle`/`DrawPoint` to prevent 448i odd-field UI/text vertical bounce) and 10.4 fixed-point UV (`* 0.0625f`) in `QueuePrimitive`, `DrawSprite`, and `DrawLine` in `gs_cpu_backend.cpp` (globally eliminating 1 px sprite seams), adds 32-row-banded parallel `deferredSelf` for self-aliasing `CT32` sprites, and always serves VSync-latched `m_capturedVram` once available in async `Present()` to prevent mid-frame snapshot flickering (requires patch 25).
 27. [`ps2recomp-low-latency-audio.patch`](../patches/ps2recomp-low-latency-audio.patch) — opt-in `PS2X_LOW_LATENCY_AUDIO=1`: reduces `Spu2AudioOutput` ring prebuffer/target/max latency to `1440`/`2400`/`4800` frames (`30`/`50`/`100 ms`) in `ps2_audio_stream.cpp` (requires patch 18; keep OFF by default for zero-underrun headroom on Windows WASAPI).
-28. [`ps2recomp-iop-sio2-pressure-masks.patch`](../patches/ps2recomp-iop-sio2-pressure-masks.patch) — fixes swapped `PAD_LEFT` (`0x0080`) and `PAD_DOWN` (`0x0040`) DualShock 2 pressure-byte bitmasks in `ps2xIOP/src/emulator/core/iop_sio2.cpp` and updates `iop_import_tests.cpp`.
+28. [`ps2recomp-iop-sio2-pressure-masks.patch`](../patches/ps2recomp-iop-sio2-pressure-masks.patch) — fixes swapped `PAD_LEFT` (`0x0080`) and `PAD_DOWN` (`0x0040`) DualShock 2 pressure-byte bitmasks and adds `ps2xIopSetCrossPressure` walk/sprint pressure support in `ps2xIOP/src/emulator/core/iop_sio2.cpp`, updating `iop_import_tests.cpp`.
+29. [`ps2recomp-iop-disc-rpc-budget.patch`](../patches/ps2recomp-iop-disc-rpc-budget.patch) — raises synchronous disc-RPC IOP instruction budget from `2M` to `100M` in `ps2xIOP/src/emulator/iop_emulator.cpp` (preventing large `MCSERV::mcWrite` memory-card saves from aborting silently before `RPC_END`) and logs a warning if any disc RPC exhausts its budget.
 
 All opt-in toggles default to OFF (`0`), preserving baseline behavior until explicitly enabled in the launch environment.

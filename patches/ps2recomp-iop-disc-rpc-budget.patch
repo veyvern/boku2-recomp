@@ -1,0 +1,23 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -824,11 +824,18 @@
+                         {
+                             dispatchedDiscCall = true;
+                             bool returned = false;
++                            // Large synchronous disc RPCs (e.g. MCSERV mcWrite for 47 KB saves + ECC + erase/program)
++                            // legitimately exceed the 2M-instruction default call budget.
++                            constexpr uint32_t kMaxDiscRpcInstructions = 100000000u;
+                             const uint32_t result = callFunction(call->serverFunction, call->function, call->buffer,
+                                                                  static_cast<uint32_t>(call->input.size()), 0u, call->gp,
+-                                                                 kMaxCallInstructions, false, &returned);
++                                                                 kMaxDiscRpcInstructions, false, &returned);
+                             if (returned)
+                                 rpc.completeDiscCall(*call, result);
++                            else
++                                std::fprintf(stderr,
++                                             "[IOP] disc RPC sid=0x%08X fn=0x%08X did not return within %u instructions\n",
++                                             call->sid, call->function, kMaxDiscRpcInstructions);
+                             continue;
+                         }
+                     }
