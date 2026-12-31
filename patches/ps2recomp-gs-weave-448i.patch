@@ -101,11 +101,11 @@ index af995b1..db8c789 100644
  }
  
  void GSCpuBackend::SubmitNow(const GSPrimitiveBatch &batch)
-@@ -7754,6 +7832,7 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
+@@ -7754,4 +7832,6 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
      thread_local GSCpuBackend snapshotBackend;
      snapshotBackend.Initialize(snapshot.data(), static_cast<uint32_t>(snapshot.size()));
-     auto frame = snapshotBackend.PresentFromLocalMemory(shown);
+-    return snapshotBackend.PresentFromLocalMemory(shown);
++    auto frame = snapshotBackend.PresentFromLocalMemory(shown);
 +    applyWeave448i(this, shown, frame);
-     if (woodedLatchEnabled() && request.vsyncTick > 2280u)
-     {
-         GSPresentationRequest exactDisplay{};
++    return frame;
+ }
