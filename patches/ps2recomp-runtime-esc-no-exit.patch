@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 6b767fa..6034c96 100644
+index 6b767fa..1f1ea13 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -382,6 +382,8 @@ namespace
@@ -290,8 +290,8 @@ index 6b767fa..6034c96 100644
 +            };
 +
 +            const float rightBarW = screenWidth - (dstRect.x + dstRect.width);
-+            const bool drawFullHud = (controlsHudMode == 1) || (controlsHudMode == 0 && rightBarW >= 224.0f);
-+            const bool drawCompactBar = (controlsHudMode == 0 && rightBarW < 224.0f);
++            const bool drawFullHud = (controlsHudMode == 1);
++            const bool drawCompactBar = (controlsHudMode == 0);
 +
 +            if (drawFullHud)
 +            {
@@ -390,53 +390,53 @@ index 6b767fa..6034c96 100644
 +            }
 +            else if (drawCompactBar)
 +            {
-+                // Polished floating bottom prompt pill (cozy warm glass, generous spacing, F5 to hide)
++                // Ultra-compact floating bottom prompt pill (default in windowed & fullscreen; F5 hides, Shift+F5 full panel)
 +                struct Pill { const char *k; const char *d; int icon; };
 +                const Pill pills[] = {
 +                    {"WASD", "Move", -1},
 +                    {"Shift", "Run", -1},
-+                    {"E / LMB", "Interact", 0},
-+                    {"Space / RMB", "Back", 1},
++                    {"E", "Interact", 0},
++                    {"Spc", "Back", 1},
 +                    {"F", "Net", 2},
 +                    {"Tab", "Menu", 3},
 +                    {"Esc", "Pause", -1},
 +                    {"F5", "Hide", -1},
 +                };
-+                float totalW = 16.0f;
++                float totalW = 14.0f;
 +                int count = 0;
 +                for (const auto &p : pills)
 +                {
-+                    const float itemW = static_cast<float>(MeasureText(p.k, 10) + 12 + MeasureText(p.d, 10) + (p.icon >= 0 ? 22 : 6));
-+                    if (count > 0) totalW += 14.0f;
-+                    if (totalW + itemW + 8.0f > screenWidth - 20.0f) break;
++                    const float itemW = static_cast<float>(MeasureText(p.k, 10) + 10 + MeasureText(p.d, 10) + (p.icon >= 0 ? 19 : 5));
++                    if (count > 0) totalW += 12.0f;
++                    if (totalW + itemW + 6.0f > screenWidth - 20.0f) break;
 +                    totalW += itemW;
 +                    ++count;
 +                }
-+                const float barW = totalW + 8.0f;
-+                const float barH = 30.0f;
++                const float barW = totalW + 6.0f;
++                const float barH = 26.0f;
 +                const float bx = (screenWidth - barW) * 0.5f;
-+                const float by = screenHeight - barH - 10.0f;
-+                DrawRectangleRounded({bx + 1.5f, by + 2.5f, barW, barH}, 0.42f, 8, Color{0, 0, 0, 125});
-+                DrawRectangleRounded({bx, by, barW, barH}, 0.42f, 8, Color{20, 18, 16, 218});
-+                DrawRectangleRoundedLinesEx({bx, by, barW, barH}, 0.42f, 8, 1.0f, Color{138, 124, 104, 165});
-+                float cx = bx + 12.0f;
++                const float by = screenHeight - barH - 8.0f;
++                DrawRectangleRounded({bx + 1.0f, by + 2.0f, barW, barH}, 0.45f, 8, Color{0, 0, 0, 115});
++                DrawRectangleRounded({bx, by, barW, barH}, 0.45f, 8, Color{20, 18, 16, 212});
++                DrawRectangleRoundedLinesEx({bx, by, barW, barH}, 0.45f, 8, 1.0f, Color{138, 124, 104, 155});
++                float cx = bx + 10.0f;
 +                for (int i = 0; i < count; ++i)
 +                {
 +                    const auto &p = pills[i];
 +                    if (i > 0)
 +                    {
-+                        DrawCircle(static_cast<int>(cx - 7.0f), static_cast<int>(by + barH * 0.5f), 1.5f, Color{118, 106, 90, 165});
++                        DrawCircle(static_cast<int>(cx - 6.0f), static_cast<int>(by + barH * 0.5f), 1.3f, Color{118, 106, 90, 155});
 +                    }
 +                    if (p.icon >= 0)
 +                    {
-+                        drawPs2Icon(cx + 8.0f, by + barH * 0.5f, p.icon);
-+                        cx += 21.0f;
++                        drawPs2Icon(cx + 7.0f, by + barH * 0.5f, p.icon);
++                        cx += 18.0f;
 +                    }
-+                    const float kw = static_cast<float>(MeasureText(p.k, 10) + 12);
-+                    drawKeycap(cx, by + 6.0f, kw, 18.0f, p.k);
-+                    cx += kw + 5.0f;
-+                    DrawText(p.d, static_cast<int>(cx), static_cast<int>(by + 10.0f), 10, Color{226, 216, 200, 255});
-+                    cx += static_cast<float>(MeasureText(p.d, 10)) + 14.0f;
++                    const float kw = static_cast<float>(MeasureText(p.k, 10) + 10);
++                    drawKeycap(cx, by + 4.0f, kw, 18.0f, p.k);
++                    cx += kw + 4.0f;
++                    DrawText(p.d, static_cast<int>(cx), static_cast<int>(by + 8.0f), 10, Color{226, 216, 200, 255});
++                    cx += static_cast<float>(MeasureText(p.d, 10)) + 12.0f;
 +                }
 +            }
 +
