@@ -11,23 +11,24 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                  {
                      useCaptured = true;
                      return false;
-@@ -1898,6 +1897,15 @@
+@@ -1898,6 +1897,16 @@
              return 0u;
          }
      }
 +
-+    // PS2 GS sprite rasterization uses full 12.4 fixed-point XYOFFSET subtraction and ceiling
-+    // to integer pixel bounds [ceil(x0), ceil(x1)) x [ceil(y0), ceil(y1)) so adjacent tiled
-+    // sprites with fractional edges (e.g. N - 1/16 or half-pixel XYOFFSET) leave zero seams.
++    // PS2 GS sprite rasterization rounds fractional vertex bounds up to integer pixel bounds
++    // [ceil(x0), ceil(x1)) x [ceil(y0), ceil(y1)) so adjacent tiled sprites with fractional
++    // edges (e.g. N - 1/16) leave zero seams. Uses integer XYOFFSET (>> 4) to match
++    // DrawTriangle/DrawPoint and avoid 448i odd-field half-pixel vertical bounce on progressive displays.
 +    inline int gsSpriteAxisCeil(float vCoord, uint16_t xyOffsetFixed)
 +    {
-+        const double rel = static_cast<double>(vCoord) - static_cast<double>(xyOffsetFixed) * 0.0625;
++        const double rel = static_cast<double>(vCoord) - static_cast<double>(xyOffsetFixed >> 4);
 +        return static_cast<int>(std::ceil(rel));
 +    }
  }
  
  void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
-@@ -1984,12 +1992,10 @@
+@@ -1984,12 +1993,10 @@
          {
              const GSVertex &v0 = batch.vertices[0];
              const GSVertex &v1 = batch.vertices[1];
@@ -44,7 +45,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
              if (x0 > x1) std::swap(x0, x1);
              if (y0 > y1) std::swap(y0, y1);
              const int spanX = std::max(1, x1 - x0);
-@@ -2024,6 +2030,7 @@
+@@ -2024,6 +2031,7 @@
                      bool oneToOneSelf = false;
                      bool snapshotSelf = false;
                      bool deferredSelf = false;
@@ -52,7 +53,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                      PageSpan actualTex{};
                      const uint32_t tbw = std::max<uint32_t>(ctx.tex0.tbw, 1u);
                      const uint32_t tpsm = ctx.tex0.psm;
-@@ -2040,10 +2047,10 @@
+@@ -2040,10 +2048,10 @@
                          float u0f, v0f, u1f, v1f;
                          if (state.prim.fst)
                          {
@@ -67,7 +68,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                          }
                          else
                          {
-@@ -2195,6 +2202,9 @@
+@@ -2195,6 +2203,9 @@
                                       tpsm == GS_PSM_CT32 && (tbp0 % 32u) == 0u && !indexedTex && !state.texa.aem)
                              {
                                  deferredSelf = true;
@@ -77,7 +78,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                              }
                          }
                      }
-@@ -2322,6 +2332,70 @@
+@@ -2322,6 +2333,70 @@
                          {
                              ExpandClut(state, clutBuf.data());
                              clutPtr = clutBuf.data();
@@ -148,7 +149,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                          }
                          runDeferredRows(drawY0, drawY1 + 1, clutPtr);
                          return;
-@@ -5103,13 +5177,10 @@
+@@ -5103,13 +5178,10 @@
      const GSVertex &v1 = batch.vertices[1];
      const auto &ctx = state.context;
  
@@ -166,7 +167,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
      u32 z1 = static_cast<u32>(v1.z);
  
      if (x0 > x1)
-@@ -5152,10 +5223,10 @@
+@@ -5152,10 +5224,10 @@
          float u0f, v0f, u1f, v1f;
          if (state.prim.fst)
          {
@@ -181,7 +182,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
          }
          else
          {
-@@ -5208,7 +5279,7 @@
+@@ -5208,7 +5280,7 @@
  
          const PixelPipeline pipe = MakePixelPipeline(state, raster);
          const TextureSampler sampler = MakeTextureSampler(state, *raster.cache, raster.clut);
@@ -190,7 +191,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
          {
              struct DeferredWrite
              {
-@@ -5289,6 +5360,8 @@
+@@ -5289,6 +5361,8 @@
                      const float fy = row.frac;
                      const uint32_t dstPageRow = (static_cast<uint32_t>(y) >> 5u) * fbwLocal;
                      const auto &dstTbl = GSMem::PageTableC32[0][static_cast<uint32_t>(y) & 31u];
@@ -199,7 +200,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
  
                      for (int x = drawX0; x <= drawX1; ++x)
                      {
-@@ -5299,7 +5372,7 @@
+@@ -5299,7 +5373,7 @@
                              const uint32_t u0 = static_cast<uint32_t>(col.c0);
                              const uint32_t p00 = ((baseTexPage + r0PageRow + (u0 >> 6u)) & 511u) << 13u;
                              switchFast(p00);
@@ -208,7 +209,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                          }
                          else
                          {
-@@ -5312,7 +5385,7 @@
+@@ -5312,7 +5386,7 @@
                              {
                                  const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
                                  switchFast(p00);
@@ -217,7 +218,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                                  std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
                                  std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
                                  std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
-@@ -5325,13 +5398,13 @@
+@@ -5325,13 +5399,13 @@
                                  const uint32_t p01 = ((baseTexPage + r1PageRow + uc0) & 511u) << 13u;
                                  const uint32_t p11 = ((baseTexPage + r1PageRow + uc1) & 511u) << 13u;
                                  switchFast(p00);
@@ -235,7 +236,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                              }
                              const float fx = col.frac;
                              if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
-@@ -5405,6 +5478,10 @@
+@@ -5405,6 +5479,10 @@
                          flushFast();
                      }
                  }
@@ -246,7 +247,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                  if (raster.stats)
                  {
                      const uint64_t box = static_cast<uint64_t>(raster.lastRow(drawY1) - raster.firstRow(drawY0) + 1) *
-@@ -5433,6 +5510,9 @@
+@@ -5433,6 +5511,9 @@
                      const bool sameCT32RowPage = alignedCT32Tex && (!sampler.linear || (r0PageRow == r1PageRow));
                      const auto &c32Row0 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c0) & 31u];
                      const auto &c32Row1 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c1) & 31u];
@@ -256,7 +257,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                      const float fy = row.frac;
                      SpanPixels span;
  
-@@ -5462,7 +5542,7 @@
+@@ -5462,7 +5543,7 @@
                                      {
                                          const uint32_t p00 = ((baseTexPage + r0PageRow + ucFirst) & 511u) << 13u;
                                          switchPage(p00);
@@ -265,7 +266,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                                          span.count = run;
                                          for (int i = 0; i < run; ++i)
                                          {
-@@ -5624,7 +5704,7 @@
+@@ -5624,7 +5705,7 @@
                                  {
                                      const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
                                      switchPage(p00);
@@ -274,7 +275,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                                      std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
                                      std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
                                      std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
-@@ -5637,13 +5717,13 @@
+@@ -5637,13 +5718,13 @@
                                      const uint32_t p01 = ((baseTexPage + r1PageRow + uc0) & 511u) << 13u;
                                      const uint32_t p11 = ((baseTexPage + r1PageRow + uc1) & 511u) << 13u;
                                      switchPage(p00);
@@ -292,7 +293,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
                                  }
                                  const float fx = col.frac;
                                  if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
-@@ -5798,6 +5878,10 @@
+@@ -5798,6 +5879,10 @@
                      tl_spriteDeferredSelf.outCache->SetCopy(m_vram + activePage, activePage);
                      flushDeferred();
                  }
@@ -303,7 +304,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
              }
              if (raster.stats)
              {
-@@ -6769,13 +6853,10 @@
+@@ -6769,13 +6854,10 @@
      const auto &ctx = state.context;
      const PixelPipeline pipe = MakePixelPipeline(state, raster);
  
@@ -321,7 +322,7 @@ diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src
  
      int dx = std::abs(x1 - x0);
      int dy = -std::abs(y1 - y0);
-@@ -7781,15 +7862,13 @@
+@@ -7781,15 +7863,13 @@
              }
              else
              {
