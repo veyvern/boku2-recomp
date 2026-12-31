@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 6b767fa..54e3891 100644
+index 6b767fa..3be9023 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -896,6 +896,19 @@ bool PS2Runtime::initialize(const char *title)
@@ -22,16 +22,209 @@ index 6b767fa..54e3891 100644
          InitAudioDevice();
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
-@@ -2558,6 +2571,8 @@ void PS2Runtime::run()
+@@ -2558,6 +2571,28 @@ void PS2Runtime::run()
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
      UnloadImage(blank);
 +    bool smoothFilter = false;
 +    SetTextureFilter(frameTex, TEXTURE_FILTER_POINT);
++#if !defined(PLATFORM_VITA)
++    bool showControlsHud = false;
++    bool showPerfBadge = false;
++    bool wasdAutoCross = true;
++    bool audioMuted = false;
++    float masterVolume = 1.0f;
++    const auto launchTime = std::chrono::steady_clock::now();
++    std::string hudToast;
++    auto hudToastUntil = launchTime;
++    auto showToast = [&](const std::string &msg, int ms = 2000)
++    {
++        hudToast = msg;
++        hudToastUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
++    };
++    auto perfLastTime = launchTime;
++    uint64_t perfLastVSync = eeScheduler().currentVSyncTick();
++    double perfGuestFps = 0.0;
++    uint64_t perfAudioDrops = 0u;
++    uint32_t screenshotSeq = 0u;
++#endif
  
      std::atomic<bool> gameThreadFinished{false};
  
-@@ -2656,6 +2671,37 @@ void PS2Runtime::run()
+@@ -2650,12 +2685,270 @@ void PS2Runtime::run()
+             dstWidth,
+             dstHeight};
+         DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++#if !defined(PLATFORM_VITA)
++        {
++            const auto now = std::chrono::steady_clock::now();
++            const double perfDt = std::chrono::duration<double>(now - perfLastTime).count();
++            if (perfDt >= 0.5)
++            {
++                const uint64_t curVSync = eeScheduler().currentVSyncTick();
++                perfGuestFps = static_cast<double>(curVSync - perfLastVSync) / perfDt;
++                perfLastVSync = curVSync;
++                perfLastTime = now;
++                perfAudioDrops = spu2AudioUnderruns() + spu2AudioLatencyDroppedFrames();
++            }
++
++            auto drawKeycap = [](float x, float y, float w, float h, const char *label, bool active = false)
++            {
++                const Rectangle r{x, y, w, h};
++                DrawRectangleRounded(r, 0.28f, 6, active ? Color{56, 132, 92, 240} : Color{38, 44, 54, 245});
++                DrawRectangleRoundedLinesEx(r, 0.28f, 6, 1.0f, active ? Color{122, 224, 162, 255} : Color{118, 130, 148, 220});
++                const int tw = MeasureText(label, 10);
++                DrawText(label, static_cast<int>(x + (w - tw) * 0.5f), static_cast<int>(y + (h - 10.0f) * 0.5f), 10, Color{236, 242, 248, 255});
++            };
++
++            auto drawPs2Icon = [](float cx, float cy, int kind)
++            {
++                DrawCircle(static_cast<int>(cx), static_cast<int>(cy), 8.0f, Color{28, 32, 40, 245});
++                DrawCircleLines(static_cast<int>(cx), static_cast<int>(cy), 8.0f, Color{84, 94, 110, 220});
++                if (kind == 0) // Circle (Red)
++                    DrawCircleLines(static_cast<int>(cx), static_cast<int>(cy), 4.5f, Color{240, 96, 96, 255});
++                else if (kind == 1) // Cross (Blue)
++                {
++                    DrawLineEx({cx - 3.8f, cy - 3.8f}, {cx + 3.8f, cy + 3.8f}, 1.8f, Color{102, 168, 255, 255});
++                    DrawLineEx({cx + 3.8f, cy - 3.8f}, {cx - 3.8f, cy + 3.8f}, 1.8f, Color{102, 168, 255, 255});
++                }
++                else if (kind == 2) // Square (Pink)
++                    DrawRectangleLines(static_cast<int>(cx - 4.0f), static_cast<int>(cy - 4.0f), 8, 8, Color{232, 128, 206, 255});
++                else // Triangle (Green)
++                    DrawTriangleLines({cx, cy - 5.0f}, {cx - 4.6f, cy + 3.8f}, {cx + 4.6f, cy + 3.8f}, Color{96, 218, 148, 255});
++            };
++
++            if (showControlsHud)
++            {
++                const float rightBarW = screenWidth - (dstRect.x + dstRect.width);
++                const float panelW = (rightBarW >= 224.0f) ? std::min(234.0f, rightBarW - 16.0f) : std::min(234.0f, screenWidth - 20.0f);
++                const float panelH = std::min(432.0f, screenHeight - 20.0f);
++                const float px = (rightBarW >= 224.0f) ? (dstRect.x + dstRect.width + (rightBarW - panelW) * 0.5f) : (screenWidth - panelW - 10.0f);
++                const float py = std::max(10.0f, (screenHeight - panelH) * 0.5f);
++
++                DrawRectangleRounded({px, py, panelW, panelH}, 0.04f, 8, Color{14, 17, 22, 226});
++                DrawRectangleRoundedLinesEx({px, py, panelW, panelH}, 0.04f, 8, 1.2f, Color{84, 96, 114, 200});
++
++                float y = py + 10.0f;
++                DrawText("CONTROLS", static_cast<int>(px + 12.0f), static_cast<int>(y + 2.0f), 14, Color{240, 244, 250, 255});
++                drawKeycap(px + panelW - 38.0f, y, 26.0f, 18.0f, "F5", true);
++                y += 24.0f;
++                DrawLine(static_cast<int>(px + 10.0f), static_cast<int>(y), static_cast<int>(px + panelW - 10.0f), static_cast<int>(y), Color{52, 60, 74, 200});
++                y += 8.0f;
++
++                // Mini graphic WASD cluster + Mouse silhouette side by side
++                const float kx = px + 14.0f;
++                drawKeycap(kx + 22.0f, y, 20.0f, 18.0f, "W");
++                drawKeycap(kx, y + 21.0f, 20.0f, 18.0f, "A");
++                drawKeycap(kx + 22.0f, y + 21.0f, 20.0f, 18.0f, "S");
++                drawKeycap(kx + 44.0f, y + 21.0f, 20.0f, 18.0f, "D");
++                drawKeycap(kx, y + 42.0f, 64.0f, 16.0f, "Shift: Run");
++
++                // Mouse graphic
++                const float mx = px + 94.0f;
++                DrawRectangleRounded({mx, y, 34.0f, 52.0f}, 0.48f, 8, Color{34, 40, 50, 245});
++                DrawRectangleRoundedLinesEx({mx, y, 34.0f, 52.0f}, 0.48f, 8, 1.2f, Color{122, 134, 154, 230});
++                DrawLine(static_cast<int>(mx + 17.0f), static_cast<int>(y + 2.0f), static_cast<int>(mx + 17.0f), static_cast<int>(y + 22.0f), Color{110, 122, 140, 220});
++                DrawLine(static_cast<int>(mx + 2.0f), static_cast<int>(y + 22.0f), static_cast<int>(mx + 32.0f), static_cast<int>(y + 22.0f), Color{110, 122, 140, 220});
++                DrawRectangleRounded({mx + 15.0f, y + 6.0f, 4.0f, 10.0f}, 0.5f, 4, Color{140, 180, 230, 240});
++                DrawText("W+Mouse", static_cast<int>(mx + 42.0f), static_cast<int>(y + 6.0f), 10, Color{168, 212, 255, 255});
++                DrawText("Steer", static_cast<int>(mx + 42.0f), static_cast<int>(y + 18.0f), 10, Color{186, 196, 210, 255});
++                DrawText("Wheel:L1/R1", static_cast<int>(mx + 42.0f), static_cast<int>(y + 34.0f), 10, Color{150, 162, 178, 255});
++                y += 66.0f;
++
++                // PS2 Action Rows with colored vector icons
++                struct ActionRow { int icon; const char *keys; const char *desc; };
++                const ActionRow rows[] = {
++                    {0, "E / LMB", "Interact / OK"},
++                    {1, "Space / RMB", "Sprint / Back"},
++                    {2, "F / MMB", "Net / Action"},
++                    {3, "Tab / M4", "In-Game Menu"},
++                };
++                for (const auto &row : rows)
++                {
++                    drawPs2Icon(px + 20.0f, y + 8.0f, row.icon);
++                    DrawText(row.keys, static_cast<int>(px + 34.0f), static_cast<int>(y + 3.0f), 10, Color{232, 238, 246, 255});
++                    DrawText(row.desc, static_cast<int>(px + 114.0f), static_cast<int>(y + 3.0f), 10, Color{164, 176, 194, 255});
++                    y += 22.0f;
++                }
++
++                // Menu / Pause / Map rows
++                drawKeycap(px + 12.0f, y, 48.0f, 16.0f, "Arrows");
++                DrawText("Menu Cursor", static_cast<int>(px + 68.0f), static_cast<int>(y + 3.0f), 10, Color{184, 194, 210, 255});
++                y += 21.0f;
++                drawKeycap(px + 12.0f, y, 56.0f, 16.0f, "Esc/Ent");
++                DrawText("Start / Pause", static_cast<int>(px + 74.0f), static_cast<int>(y + 3.0f), 10, Color{184, 194, 210, 255});
++                y += 21.0f;
++                drawKeycap(px + 12.0f, y, 48.0f, 16.0f, "M / M5");
++                DrawText("Select / Map", static_cast<int>(px + 68.0f), static_cast<int>(y + 3.0f), 10, Color{184, 194, 210, 255});
++                y += 24.0f;
++
++                DrawLine(static_cast<int>(px + 10.0f), static_cast<int>(y), static_cast<int>(px + panelW - 10.0f), static_cast<int>(y), Color{52, 60, 74, 200});
++                y += 8.0f;
++
++                // Live toggle pills
++                auto drawToggle = [&](const char *key, const char *name, const char *val, bool on)
++                {
++                    if (y + 18.0f > py + panelH - 6.0f) return;
++                    drawKeycap(px + 12.0f, y, 28.0f, 16.0f, key, on);
++                    DrawText(name, static_cast<int>(px + 46.0f), static_cast<int>(y + 3.0f), 10, Color{196, 206, 220, 255});
++                    const int vw = MeasureText(val, 10);
++                    DrawText(val, static_cast<int>(px + panelW - 12.0f - vw), static_cast<int>(y + 3.0f), 10,
++                             on ? Color{122, 228, 164, 255} : Color{144, 154, 170, 255});
++                    y += 20.0f;
++                };
++                char volBuf[16];
++                if (audioMuted)
++                    std::snprintf(volBuf, sizeof(volBuf), "MUTED");
++                else
++                    std::snprintf(volBuf, sizeof(volBuf), "%d%%", static_cast<int>(std::lround(masterVolume * 100.0f)));
++                drawToggle("F2", "W Auto-Walk", wasdAutoCross ? "ON" : "OFF", wasdAutoCross);
++                drawToggle("F3", "Mouse Lock", IsCursorHidden() ? "ON" : "OFF", IsCursorHidden());
++                drawToggle("F4", "Scaling", smoothFilter ? "SMOOTH" : "CRISP", smoothFilter);
++                drawToggle("F6", "Audio [/]", volBuf, !audioMuted);
++                drawToggle("F7", "Perf Badge", showPerfBadge ? "ON" : "OFF", showPerfBadge);
++                drawToggle("F11", "Fullscreen", IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) ? "ON" : "OFF", IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE));
++                drawToggle("F12", "Screenshot", "PNG", false);
++            }
++            else
++            {
++                const double sinceLaunch = std::chrono::duration<double>(now - launchTime).count();
++                if (sinceLaunch < 5.0)
++                {
++                    const char *hint = "F5: Controls  |  F11: Fullscreen";
++                    const int hw = MeasureText(hint, 12) + 20;
++                    const float hx = screenWidth - hw - 12.0f;
++                    const float hy = screenHeight - 32.0f;
++                    DrawRectangleRounded({hx, hy, static_cast<float>(hw), 22.0f}, 0.35f, 6, Color{14, 17, 22, 195});
++                    DrawRectangleRoundedLinesEx({hx, hy, static_cast<float>(hw), 22.0f}, 0.35f, 6, 1.0f, Color{90, 104, 124, 180});
++                    DrawText(hint, static_cast<int>(hx + 10.0f), static_cast<int>(hy + 5.0f), 12, Color{224, 232, 242, 240});
++                }
++            }
++
++            if (showPerfBadge)
++            {
++                char perfBuf[64];
++                std::snprintf(perfBuf, sizeof(perfBuf), "%.1f f/s | %llu drops",
++                              perfGuestFps, static_cast<unsigned long long>(perfAudioDrops));
++                const int pw = MeasureText(perfBuf, 12) + 18;
++                DrawRectangleRounded({10.0f, 10.0f, static_cast<float>(pw), 22.0f}, 0.35f, 6, Color{14, 17, 22, 205});
++                DrawRectangleRoundedLinesEx({10.0f, 10.0f, static_cast<float>(pw), 22.0f}, 0.35f, 6, 1.0f, Color{84, 98, 118, 190});
++                DrawText(perfBuf, 19, 15, 12, perfGuestFps >= 58.0 ? Color{122, 228, 164, 255} : Color{244, 196, 102, 255});
++            }
++
++            if (!hudToast.empty() && now < hudToastUntil)
++            {
++                const int tw = MeasureText(hudToast.c_str(), 12) + 20;
++                const float ty = screenHeight - 32.0f;
++                DrawRectangleRounded({12.0f, ty, static_cast<float>(tw), 22.0f}, 0.35f, 6, Color{14, 17, 22, 215});
++                DrawRectangleRoundedLinesEx({12.0f, ty, static_cast<float>(tw), 22.0f}, 0.35f, 6, 1.0f, Color{112, 168, 230, 210});
++                DrawText(hudToast.c_str(), 22, static_cast<int>(ty + 5.0f), 12, Color{236, 242, 250, 255});
++            }
++        }
++#endif
+         if (m_debugUiInitialized && m_debugUiDrawCallback)
+         {
+             m_debugUiDrawCallback(*this, m_debugUiUserData);
          }
          EndDrawing();
  
@@ -43,17 +236,77 @@ index 6b767fa..54e3891 100644
 +            {
 +                ToggleBorderlessWindowed();
 +            }
++            if (IsKeyPressed(KEY_F2))
++            {
++                wasdAutoCross = !wasdAutoCross;
++                showToast(wasdAutoCross ? "W Auto-Walk: ON" : "W Auto-Walk: OFF", 1500);
++            }
 +            if (IsKeyPressed(KEY_F4))
 +            {
 +                smoothFilter = !smoothFilter;
 +                SetTextureFilter(frameTex, smoothFilter ? TEXTURE_FILTER_BILINEAR : TEXTURE_FILTER_POINT);
++                showToast(smoothFilter ? "Scaling: Smooth (Bilinear)" : "Scaling: Crisp (Point)", 1500);
++            }
++            if (IsKeyPressed(KEY_F5))
++            {
++                showControlsHud = !showControlsHud;
++            }
++            if (IsKeyPressed(KEY_F6))
++            {
++                audioMuted = !audioMuted;
++                SetMasterVolume(audioMuted ? 0.0f : masterVolume);
++                showToast(audioMuted ? "Audio: Muted" : "Audio: Unmuted", 1500);
++            }
++            if (IsKeyPressed(KEY_LEFT_BRACKET))
++            {
++                masterVolume = std::max(0.0f, masterVolume - 0.1f);
++                audioMuted = (masterVolume <= 0.001f);
++                SetMasterVolume(masterVolume);
++                char vb[32];
++                std::snprintf(vb, sizeof(vb), "Volume: %d%%", static_cast<int>(std::lround(masterVolume * 100.0f)));
++                showToast(vb, 1500);
++            }
++            if (IsKeyPressed(KEY_RIGHT_BRACKET))
++            {
++                masterVolume = std::min(1.0f, masterVolume + 0.1f);
++                audioMuted = false;
++                SetMasterVolume(masterVolume);
++                char vb[32];
++                std::snprintf(vb, sizeof(vb), "Volume: %d%%", static_cast<int>(std::lround(masterVolume * 100.0f)));
++                showToast(vb, 1500);
++            }
++            if (IsKeyPressed(KEY_F7))
++            {
++                showPerfBadge = !showPerfBadge;
++            }
++            if (IsKeyPressed(KEY_F12))
++            {
++                std::error_code dirEc;
++                std::filesystem::create_directories("screenshots", dirEc);
++                char fname[96];
++                const auto epoch = std::chrono::duration_cast<std::chrono::seconds>(
++                                       std::chrono::system_clock::now().time_since_epoch())
++                                       .count();
++                std::snprintf(fname, sizeof(fname), "screenshots/capture_%lld_%02u.png",
++                              static_cast<long long>(epoch), ++screenshotSeq);
++                Image shot = LoadImageFromTexture(frameTex);
++                ImageCrop(&shot, srcRect);
++                const bool ok = ExportImage(shot, fname);
++                UnloadImage(shot);
++                showToast(ok ? (std::string("Saved ") + fname) : "Screenshot failed", 2200);
 +            }
 +            if (IsKeyPressed(KEY_F3))
 +            {
 +                if (IsCursorHidden())
++                {
 +                    EnableCursor();
++                    showToast("Cursor Lock: OFF", 1500);
++                }
 +                else
++                {
 +                    DisableCursor();
++                    showToast("Cursor Lock: ON (Esc to unlock)", 1800);
++                }
 +            }
 +            if (IsKeyPressed(KEY_ESCAPE) && IsCursorHidden())
 +            {
@@ -69,7 +322,7 @@ index 6b767fa..54e3891 100644
          uint8_t pad[32];
          if (m_padBackend.readState(0, 0, pad, sizeof(pad)))
              m_iopSubsystem->setPadState({pad[2], pad[3], pad[4], pad[5], pad[6], pad[7]});
-@@ -2680,6 +2726,10 @@ void PS2Runtime::run()
+@@ -2680,6 +2973,10 @@ void PS2Runtime::run()
          m_debugUiInitialized = false;
      }
      UnloadTexture(frameTex);
