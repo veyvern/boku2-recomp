@@ -109,23 +109,25 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 
 ### Controls (Keyboard, Mouse & Gamepad)
 
-*Boku no Natsuyasumi 2* uses tank movement with pressure-sensitive walk/run: **`W`** walks smoothly (35% `Cross` pressure — ideal for sneaking up on bugs), **`Left Shift + W`** sprints (100% `Cross` pressure), **`A` / `D`** turns left/right in place (hold **`W+A`** / **`W+D`** to steer while moving), and **`S`** turns around/backs up. Press **`F2`** to toggle `W` auto-`Cross` on/off. In Title, In-Game, Inventory, and Diary Save/Load menus, use **Arrow keys** to move the cursor, **`E`** (or **Left Click**) to confirm/save, and **`Space`** (or **Right Click**) to go back/cancel.
+*Boku no Natsuyasumi 2* uses tank movement with pressure-sensitive walk/run: **`W`** walks smoothly (35% `Cross` pressure — ideal for sneaking up on bugs), **`Left Shift + W`** sprints (100% `Cross` pressure), **move the mouse left/right while holding `W`** to steer smoothly (press **`F3`** to toggle cursor lock for unlimited turning; `Esc` or `Alt+Tab` auto-unlocks), **`A` / `D`** turns left/right in place, and **`S`** turns around/backs up. Press **`F2`** to toggle `W` auto-`Cross` on/off. In Title, In-Game, Inventory, and Diary Save/Load menus, use **Arrow keys** to move the cursor, **`E`** (or **Left Click**) to confirm/save, and **`Space`** (or **Right Click**) to go back/cancel.
 
 | PS2 Control | Keyboard & Mouse | Classic Fallback |
 | --- | --- | --- |
-| Walk / Sprint / Turn (`WASD` + `Shift`) | `W` (Walk), `Left Shift + W` (Sprint), `A`/`D` (Turn), `S` (Back) | `Space`/`Shift` + Arrows |
+| Walk / Sprint / Turn (`WASD` + Mouse) | `W` (Walk), `Left Shift + W` (Sprint), `W` + Mouse Left/Right (Smooth Steer), `A`/`D` (Turn), `S` (Back) | `Space`/`Shift` + Arrows |
 | Menu Navigation / Pure D-Pad | Arrow keys (`Up`/`Down`/`Left`/`Right`) | — |
 | Cross (`X`) — Walk / Run / Cancel | `Space`, `Left Shift`, Right Click | `X` |
 | Circle (`O`) — Interact / Confirm / Save | `E`, Left Click | `C` |
 | Square (`[]`) — Bug Net / Swim / Action | `F`, Middle Click | `Z`, `Numpad 0` |
-| Triangle (`/\`) — In-Game Menu / Inventory | `Tab`, `T` | `V`, `Numpad 1` |
+| Triangle (`/\`) — In-Game Menu / Inventory | `Tab`, `T`, `Mouse4` (Side) | `V`, `Numpad 1` |
 | Start — Title Start / Pause | `Enter`, `P`, `Esc` | `Enter` |
-| Select — Map / View | `M`, `Backspace` | — |
+| Select — Map / View | `M`, `Backspace`, `Mouse5` (Extra) | — |
 | L1 / R1 | `Q` (Mouse Wheel Up) / `R` (Mouse Wheel Down) | — |
 | L2 / R2 | `1` (`Left Ctrl`) / `3` (`Right Shift`) | — |
 | L3 / R3 | `G` (`Left Alt`) / `H` (`Right Ctrl`) | — |
 | Right Stick (Camera) | Mouse movement, `I` `J` `K` `L` | Gamepad Right Stick |
 | Toggle `WASD` auto-`Cross` | `F2` (starts ON) | — |
+| Toggle Mouse Cursor Lock | `F3` (auto-unlocks on `Esc` / `Alt+Tab`) | — |
+| Borderless Fullscreen | `F11`, `Alt+Enter` | — |
 | Exit Window | `Alt+F4` / Window `X` | Window Close |
 
 <details>

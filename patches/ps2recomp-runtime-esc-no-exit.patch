@@ -1,4 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 6b767fa..b2aa26b 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -896,6 +896,7 @@ bool PS2Runtime::initialize(const char *title)
@@ -9,3 +10,47 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
          InitAudioDevice();
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
+@@ -2656,6 +2657,32 @@ void PS2Runtime::run()
+         }
+         EndDrawing();
+ 
++#if !defined(PLATFORM_VITA)
++        if (IsWindowFocused() && !IsWindowMinimized())
++        {
++            const bool altHeld = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
++            if (IsKeyPressed(KEY_F11) || (altHeld && IsKeyPressed(KEY_ENTER)))
++            {
++                ToggleBorderlessWindowed();
++            }
++            if (IsKeyPressed(KEY_F3))
++            {
++                if (IsCursorHidden())
++                    EnableCursor();
++                else
++                    DisableCursor();
++            }
++            if (IsKeyPressed(KEY_ESCAPE) && IsCursorHidden())
++            {
++                EnableCursor();
++            }
++        }
++        else if (IsCursorHidden())
++        {
++            EnableCursor();
++        }
++#endif
++
+         uint8_t pad[32];
+         if (m_padBackend.readState(0, 0, pad, sizeof(pad)))
+             m_iopSubsystem->setPadState({pad[2], pad[3], pad[4], pad[5], pad[6], pad[7]});
+@@ -2680,6 +2707,10 @@ void PS2Runtime::run()
+         m_debugUiInitialized = false;
+     }
+     UnloadTexture(frameTex);
++#if !defined(PLATFORM_VITA)
++    if (IsCursorHidden())
++        EnableCursor();
++#endif
+     CloseWindow();
+ 
+     RUNTIME_LOG("[run] exiting loop");

@@ -1,7 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+index 8590f14..a1e8a7c 100644
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
-@@ -1,11 +1,25 @@
+@@ -1,11 +1,28 @@
  #include "runtime/ps2_pad.h"
  #include "ps2_host_backend.h"
 +#include <algorithm>
@@ -19,6 +20,9 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +    constexpr float kPadStickDeadzone = 0.15f;
 +    constexpr float kMouseStickDeadzone = 0.5f;
 +    constexpr float kMouseStickScale = 8.0f;
++    constexpr float kMouseSteerDeadzone = 0.5f;
++    constexpr float kMouseSteerScale = 10.0f;
++    constexpr float kMouseSteerDpadThreshold = 2.0f;
 +
 +    uint8_t clampStickByte(float value)
 +    {
@@ -27,15 +31,35 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
  
      constexpr uint16_t PAD_LEFT = 0x0080u;
      constexpr uint16_t PAD_DOWN = 0x0040u;
-@@ -37,9 +51,17 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+@@ -37,9 +54,37 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
      data[3] = 0xFF;
      data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
  
++    static bool s_wasFocused = true;
++    static bool s_ignoreMouseButtonsUntilRelease = false;
 +    if (!IsWindowFocused() || IsWindowMinimized())
 +    {
++        s_wasFocused = false;
++        s_ignoreMouseButtonsUntilRelease = false;
 +        ps2xIopSetCrossPressure(kPadRunPressure);
 +        return true;
 +    }
++
++    const bool anyMouseButtonDown =
++        IsMouseButtonDown(MOUSE_BUTTON_LEFT) ||
++        IsMouseButtonDown(MOUSE_BUTTON_RIGHT) ||
++        IsMouseButtonDown(MOUSE_BUTTON_MIDDLE) ||
++        IsMouseButtonDown(MOUSE_BUTTON_SIDE) ||
++        IsMouseButtonDown(MOUSE_BUTTON_EXTRA);
++    if (!s_wasFocused)
++    {
++        s_wasFocused = true;
++        if (anyMouseButtonDown)
++            s_ignoreMouseButtonsUntilRelease = true;
++    }
++    if (s_ignoreMouseButtonsUntilRelease && !anyMouseButtonDown)
++        s_ignoreMouseButtonsUntilRelease = false;
++    const bool allowMouseButtons = !s_ignoreMouseButtonsUntilRelease;
 +
      uint16_t btns = 0xFFFFu;
      constexpr int kGamepad = 0;
@@ -45,7 +69,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
      auto clearBit = [&btns](uint16_t mask)
      { btns &= ~mask; };
  
-@@ -82,41 +104,117 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+@@ -82,41 +127,131 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
          float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
          float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
          float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
@@ -60,12 +84,13 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +
 +    // Native PC keyboard + mouse controls (merged with gamepad when idle):
 +    // Move (WASD tank controls) : W -> Forward (Up + Cross), A/D -> Turn Left/Right, S -> Back/Turn (F2 toggles W auto-Cross)
++    // Mouse Steer               : Move mouse left/right while holding W to steer smoothly (F3 toggles cursor lock)
 +    // Menu / Pure D-Pad         : Arrow keys -> D-Pad + Left Stick (no Cross)
 +    // Walk / Run / Cross (X)    : Space / Left Shift / Right Click / X
 +    // Interact / Circle (O)     : E / Left Click / C
 +    // Action / Square ([])      : F / Middle Click / Z / Numpad 0
-+    // Menu / Triangle (/\)      : Tab / T / V / Numpad 1
-+    // Start / Select            : Enter or P or Esc / M or Backspace
++    // Menu / Triangle (/\)      : Tab / T / V / Numpad 1 / Mouse4 (Side)
++    // Start / Select            : Enter or P or Esc / M or Backspace or Mouse5 (Extra)
 +    // L1 / R1                   : Q or Wheel Up / R or Wheel Down
 +    // L2 / R2                   : 1 or Left Ctrl / 3 or Right Shift
 +    // L3 / R3                   : G or Left Alt / H or Right Ctrl
@@ -98,17 +123,17 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +        clearBit(PAD_RIGHT);
 +    const bool sprintCross =
 +        IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_X) ||
-+        IsMouseButtonDown(MOUSE_BUTTON_RIGHT) ||
++        (allowMouseButtons && IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) ||
 +        (useGamepad && IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_DOWN));
 +    const bool walkCross = s_wasdAutoCross && wasdUp && !sprintCross;
 +    if (sprintCross || walkCross)
 +        clearBit(PAD_CROSS);
 +    ps2xIopSetCrossPressure(walkCross ? kPadWalkPressure : kPadRunPressure);
-+    if (IsKeyDown(KEY_E) || IsKeyDown(KEY_C) || IsMouseButtonDown(MOUSE_BUTTON_LEFT))
++    if (IsKeyDown(KEY_E) || IsKeyDown(KEY_C) || (allowMouseButtons && IsMouseButtonDown(MOUSE_BUTTON_LEFT)))
 +        clearBit(PAD_CIRCLE);
-+    if (IsKeyDown(KEY_F) || IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0) || IsMouseButtonDown(MOUSE_BUTTON_MIDDLE))
++    if (IsKeyDown(KEY_F) || IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0) || (allowMouseButtons && IsMouseButtonDown(MOUSE_BUTTON_MIDDLE)))
 +        clearBit(PAD_SQUARE);
-+    if (IsKeyDown(KEY_TAB) || IsKeyDown(KEY_T) || IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
++    if (IsKeyDown(KEY_TAB) || IsKeyDown(KEY_T) || IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1) || (allowMouseButtons && IsMouseButtonDown(MOUSE_BUTTON_SIDE)))
 +        clearBit(PAD_TRIANGLE);
 +    if (IsKeyDown(KEY_Q) || wheel > 0.0f)
 +        clearBit(PAD_L1);
@@ -122,10 +147,15 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +        clearBit(PAD_L3);
 +    if (IsKeyDown(KEY_H) || IsKeyDown(KEY_RIGHT_CONTROL))
 +        clearBit(PAD_R3);
-+    if (IsKeyDown(KEY_ENTER) || IsKeyDown(KEY_P) || IsKeyDown(KEY_ESCAPE))
++    const bool altHeld = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
++    if ((IsKeyDown(KEY_ENTER) && !altHeld) || IsKeyDown(KEY_P) || IsKeyDown(KEY_ESCAPE))
 +        clearBit(PAD_START);
-+    if (IsKeyDown(KEY_M) || IsKeyDown(KEY_BACKSPACE))
++    if (IsKeyDown(KEY_M) || IsKeyDown(KEY_BACKSPACE) || (allowMouseButtons && IsMouseButtonDown(MOUSE_BUTTON_EXTRA)))
 +        clearBit(PAD_SELECT);
++
++    const bool cursorActive = IsCursorHidden() || IsCursorOnScreen();
++    const Vector2 mouseDelta = cursorActive ? GetMouseDelta() : Vector2{0.0f, 0.0f};
++    bool mouseSteered = false;
 +
 +    if (!gamepadLeftStickActive)
      {
@@ -161,6 +191,15 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +            data[6] = kbLeft ? 0u : 255u;
 +        else if (kbLeft && kbRight)
 +            data[6] = kPadStickCenter;
++        else if (wasdUp && cursorActive && std::fabs(mouseDelta.x) > kMouseSteerDeadzone)
++        {
++            data[6] = clampStickByte(128.0f + mouseDelta.x * kMouseSteerScale);
++            if (mouseDelta.x < -kMouseSteerDpadThreshold)
++                clearBit(PAD_LEFT);
++            else if (mouseDelta.x > kMouseSteerDpadThreshold)
++                clearBit(PAD_RIGHT);
++            mouseSteered = true;
++        }
 +
 +        if (kbUp != kbDown)
 +            data[7] = kbUp ? 0u : 255u;
@@ -181,13 +220,12 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +            if (rUp != rDown)
 +                data[5] = rUp ? 0u : 255u;
 +        }
-+        else if (IsCursorOnScreen())
++        else if (cursorActive)
 +        {
-+            const Vector2 delta = GetMouseDelta();
-+            if (std::fabs(delta.x) > kMouseStickDeadzone)
-+                data[4] = clampStickByte(128.0f + delta.x * kMouseStickScale);
-+            if (std::fabs(delta.y) > kMouseStickDeadzone)
-+                data[5] = clampStickByte(128.0f + delta.y * kMouseStickScale);
++            if (!mouseSteered && std::fabs(mouseDelta.x) > kMouseStickDeadzone)
++                data[4] = clampStickByte(128.0f + mouseDelta.x * kMouseStickScale);
++            if (std::fabs(mouseDelta.y) > kMouseStickDeadzone)
++                data[5] = clampStickByte(128.0f + mouseDelta.y * kMouseStickScale);
 +        }
      }
  
