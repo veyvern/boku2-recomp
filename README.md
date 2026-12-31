@@ -81,7 +81,7 @@ Use the pinned PS2Recomp revision and apply the port patches in the documented o
 ### Build and launch
 
 1. Clone this repository and check out pinned PS2Recomp revision `a25c97a4284aab547cbf6f50758238c8cf4ac827`.
-2. Apply the baseline runtime/IOP patches, then apply the 29 opt-in performance and playability patches sequentially from [opt-in runtime performance patches](notes/native-startup.md#opt-in-runtime-performance-patches).
+2. Apply the baseline runtime/IOP patches, then apply the 31 opt-in performance and playability patches sequentially from [opt-in runtime performance patches](notes/native-startup.md#opt-in-runtime-performance-patches).
 3. Build Release x64 with Visual Studio / CMake (`ps2xRuntime`, `ps2xIOP`, and `ps2EntryRunner`).
 4. Place your own `SCPS_150.26` ELF and writable `mc0.ps2` (or `mc0/`/`mc1/` directories) beside the runner, pass the path to your own disc image (`my ps2 game.iso`), and launch with the verified opt-in environment flags:
 
@@ -119,14 +119,14 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 | Circle (`O`) — Interact / Confirm / Save | `E`, Left Click | `C` |
 | Square (`[]`) — Bug Net / Swim / Action | `F`, Middle Click | `Z`, `Numpad 0` |
 | Triangle (`/\`) — In-Game Menu / Inventory | `Tab`, `T` | `V`, `Numpad 1` |
-| Start — Title Start / Pause | `Enter`, `P` | `Enter` |
+| Start — Title Start / Pause | `Enter`, `P`, `Esc` | `Enter` |
 | Select — Map / View | `M`, `Backspace` | — |
 | L1 / R1 | `Q` (Mouse Wheel Up) / `R` (Mouse Wheel Down) | — |
 | L2 / R2 | `1` (`Left Ctrl`) / `3` (`Right Shift`) | — |
 | L3 / R3 | `G` (`Left Alt`) / `H` (`Right Ctrl`) | — |
 | Right Stick (Camera) | Mouse movement, `I` `J` `K` `L` | Gamepad Right Stick |
 | Toggle `WASD` auto-`Cross` | `F2` (starts ON) | — |
-| Exit Window | `Esc` | Window Close |
+| Exit Window | `Alt+F4` / Window `X` | Window Close |
 
 <details>
 <summary>Disc identity, function map, and reproduction checks</summary>

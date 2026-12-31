@@ -1,17 +1,22 @@
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -824,11 +824,18 @@
+@@ -824,11 +824,23 @@ namespace ps2x::iop::detail
                          {
                              dispatchedDiscCall = true;
                              bool returned = false;
 +                            // Large synchronous disc RPCs (e.g. MCSERV mcWrite for 47 KB saves + ECC + erase/program)
 +                            // legitimately exceed the 2M-instruction default call budget.
 +                            constexpr uint32_t kMaxDiscRpcInstructions = 100000000u;
++                            const uint64_t cyclesBeforeRpc = totalCycles;
                              const uint32_t result = callFunction(call->serverFunction, call->function, call->buffer,
                                                                   static_cast<uint32_t>(call->input.size()), 0u, call->gp,
 -                                                                 kMaxCallInstructions, false, &returned);
 +                                                                 kMaxDiscRpcInstructions, false, &returned);
++                            // Synchronous disc RPCs execute without advancing host wall time; skip their
++                            // cycle delta in SPU2 so long saves do not burst excess audio frames.
++                            if (totalCycles > cyclesBeforeRpc)
++                                spu2Cycle = std::min(totalCycles, spu2Cycle + (totalCycles - cyclesBeforeRpc));
                              if (returned)
                                  rpc.completeDiscCall(*call, result);
 +                            else

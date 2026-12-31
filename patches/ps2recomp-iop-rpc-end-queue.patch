@@ -1,0 +1,27 @@
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -701,7 +701,6 @@ namespace ps2x::iop::detail
+     {
+         const uint32_t bytes = result != 0u ? call.receive.size : 0u;
+         if (m_eeSifReceiveAddress == 0u ||
+-            (call.sendRpcEnd && m_discSif && !eeSifMailboxFree()) ||
+             (bytes != 0u && (!m_memory.ownsRamRange(result, bytes) ||
+                             !m_host.writeGuest(call.receive.address,
+                                                m_memory.ram().data() + IopMemory::physicalAddress(result), bytes))))
+@@ -712,9 +711,14 @@ namespace ps2x::iop::detail
+             (void)m_host.writeGuest(call.requestPacket, reply.data(), sizeof(reply));
+             return;
+         }
+-        const std::array<uint32_t, kRpcPacketSize / sizeof(uint32_t)> reply{
++        const SifPacket reply{
+             kRpcPacketSize | (bytes << 8u), bytes != 0u ? call.receive.address : 0u,
+             kRpcEnd, 0u, 0u, call.requestPacket, 0u, call.client, kRpcCall};
++        if (m_discSif && (!m_eeSifReplies.empty() || !eeSifMailboxFree()))
++        {
++            m_eeSifReplies.push_back({reply});
++            return;
++        }
+         if (m_host.writeGuest(m_eeSifReceiveAddress, reply.data(), sizeof(reply)))
+             m_host.raiseEeSif0();
+     }
