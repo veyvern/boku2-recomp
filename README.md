@@ -132,10 +132,11 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 | Right Stick (Camera) | Mouse movement, `I` `J` `K` `L` | Gamepad Right Stick |
 | Toggle `WASD` auto-`Cross` | `F2` (starts ON) | — |
 | Toggle Mouse Cursor Lock | `F3` (auto-unlocks on `Esc` / `Alt+Tab`) | — |
-| Toggle Crisp / Smooth Scaling | `F4` (`POINT` / `BILINEAR`; starts at 2× `1280×896` if monitor fits) | — |
+| Cycle GPU Fullscreen Upscaler | `F4` (`Sharp CAS` default -> `Crisp` -> `Smooth` -> `Subtle CRT`) | — |
 | Toggle Side Controls HUD | `F5` (docks in fullscreen pillarbox with vector keycaps & PS2 icons) | — |
 | Audio Mute / Volume | `F6` (Mute), `[` / `]` (Volume -/+10%) | — |
 | Toggle Mini Perf Badge | `F7` (`f/s` + audio drops) | — |
+| Fast-Forward / Turbo | `F8` (`1×` -> `2×` -> `4×` -> `Max`, auto-mutes audio while active) | — |
 | Borderless Fullscreen | `F11`, `Alt+Enter` | — |
 | Clean Framebuffer Screenshot | `F12` (saves `screenshots/capture_*.png` without HUD) | — |
 | Exit Window | `Alt+F4` / Window `X` | Window Close |

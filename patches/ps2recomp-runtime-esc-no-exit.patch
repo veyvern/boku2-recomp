@@ -1,8 +1,17 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 6b767fa..3be9023 100644
+index 6b767fa..029149c 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -896,6 +896,19 @@ bool PS2Runtime::initialize(const char *title)
+@@ -382,6 +382,8 @@ namespace
+     }
+ }
+ 
++extern "C" void ps2xSetSpeedMultiplier(uint32_t mult) noexcept;
++
+ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
+ {
+     static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
+@@ -896,6 +898,19 @@ bool PS2Runtime::initialize(const char *title)
  #else
          SetConfigFlags(FLAG_WINDOW_RESIZABLE);
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
@@ -22,13 +31,80 @@ index 6b767fa..3be9023 100644
          InitAudioDevice();
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
-@@ -2558,6 +2571,28 @@ void PS2Runtime::run()
+@@ -2558,6 +2573,95 @@ void PS2Runtime::run()
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
      UnloadImage(blank);
-+    bool smoothFilter = false;
-+    SetTextureFilter(frameTex, TEXTURE_FILTER_POINT);
++    // 0 = Sharp-Bilinear + CAS (default), 1 = Crisp (Point), 2 = Smooth (Bilinear), 3 = Subtle CRT + CAS
++    int scaleMode = 0;
++    SetTextureFilter(frameTex, TEXTURE_FILTER_BILINEAR);
 +#if !defined(PLATFORM_VITA)
++    static constexpr const char *kUpscaleFragShader = R"(
++#version 330
++in vec2 fragTexCoord;
++in vec4 fragColor;
++uniform sampler2D texture0;
++uniform vec2 uTexSize;
++uniform vec2 uSrcSize;
++uniform vec2 uDstSize;
++uniform int uMode;
++out vec4 finalColor;
++
++vec3 sampleSharp(vec2 uv)
++{
++    vec2 p = uv * uTexSize;
++    vec2 scale = max(vec2(1.0), uDstSize / max(uSrcSize, vec2(1.0)));
++    vec2 f = clamp((fract(p) - 0.5) * scale + 0.5, 0.0, 1.0);
++    vec2 snapped = (floor(p) + f) / uTexSize;
++    return texture(texture0, snapped).rgb;
++}
++
++vec3 applyCas(vec2 uv, vec3 c)
++{
++    vec2 inv = 1.0 / uTexSize;
++    vec3 n = texture(texture0, uv + vec2(0.0, -inv.y)).rgb;
++    vec3 s = texture(texture0, uv + vec2(0.0,  inv.y)).rgb;
++    vec3 w = texture(texture0, uv + vec2(-inv.x, 0.0)).rgb;
++    vec3 e = texture(texture0, uv + vec2( inv.x, 0.0)).rgb;
++    vec3 mn = min(min(min(n, s), min(w, e)), c);
++    vec3 mx = max(max(max(n, s), max(w, e)), c);
++    vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(0.0001)), 0.0, 1.0);
++    vec3 weight = -0.14 * sqrt(amp);
++    return clamp((c + weight * (n + s + w + e)) / (1.0 + 4.0 * weight), 0.0, 1.0);
++}
++
++void main()
++{
++    vec3 col;
++    if (uMode == 0 || uMode == 3)
++    {
++        col = applyCas(fragTexCoord, sampleSharp(fragTexCoord));
++        if (uMode == 3)
++        {
++            float scan = 0.90 + 0.10 * sin(fragTexCoord.y * uTexSize.y * 6.2831853);
++            col *= scan;
++        }
++    }
++    else
++    {
++        col = texture(texture0, fragTexCoord).rgb;
++    }
++    finalColor = vec4(col, 1.0) * fragColor;
++}
++)";
++    Shader upscaleShader = LoadShaderFromMemory(nullptr, kUpscaleFragShader);
++    const bool upscaleShaderOk = IsShaderValid(upscaleShader);
++    const int locTexSize = upscaleShaderOk ? GetShaderLocation(upscaleShader, "uTexSize") : -1;
++    const int locSrcSize = upscaleShaderOk ? GetShaderLocation(upscaleShader, "uSrcSize") : -1;
++    const int locDstSize = upscaleShaderOk ? GetShaderLocation(upscaleShader, "uDstSize") : -1;
++    const int locMode = upscaleShaderOk ? GetShaderLocation(upscaleShader, "uMode") : -1;
++    if (!upscaleShaderOk)
++    {
++        scaleMode = 1;
++        SetTextureFilter(frameTex, TEXTURE_FILTER_POINT);
++    }
++    uint32_t speedMode = 1u; // 1 = 1x, 2 = 2x, 4 = 4x, 0 = Max
++    ps2xSetSpeedMultiplier(1u);
 +    bool showControlsHud = false;
 +    bool showPerfBadge = false;
 +    bool wasdAutoCross = true;
@@ -51,10 +127,30 @@ index 6b767fa..3be9023 100644
  
      std::atomic<bool> gameThreadFinished{false};
  
-@@ -2650,12 +2685,270 @@ void PS2Runtime::run()
+@@ -2649,13 +2753,303 @@ void PS2Runtime::run()
+             (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};
-         DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+-        DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++#if !defined(PLATFORM_VITA)
++        if (upscaleShaderOk && (scaleMode == 0 || scaleMode == 3))
++        {
++            const float texSize[2] = {static_cast<float>(FB_WIDTH), static_cast<float>(FB_HEIGHT)};
++            const float srcSize[2] = {srcWidth, srcHeight};
++            const float dstSize[2] = {dstWidth, dstHeight};
++            if (locTexSize >= 0) SetShaderValue(upscaleShader, locTexSize, texSize, SHADER_UNIFORM_VEC2);
++            if (locSrcSize >= 0) SetShaderValue(upscaleShader, locSrcSize, srcSize, SHADER_UNIFORM_VEC2);
++            if (locDstSize >= 0) SetShaderValue(upscaleShader, locDstSize, dstSize, SHADER_UNIFORM_VEC2);
++            if (locMode >= 0) SetShaderValue(upscaleShader, locMode, &scaleMode, SHADER_UNIFORM_INT);
++            BeginShaderMode(upscaleShader);
++            DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++            EndShaderMode();
++        }
++        else
++#endif
++        {
++            DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++        }
 +#if !defined(PLATFORM_VITA)
 +        {
 +            const auto now = std::chrono::steady_clock::now();
@@ -98,7 +194,7 @@ index 6b767fa..3be9023 100644
 +            {
 +                const float rightBarW = screenWidth - (dstRect.x + dstRect.width);
 +                const float panelW = (rightBarW >= 224.0f) ? std::min(234.0f, rightBarW - 16.0f) : std::min(234.0f, screenWidth - 20.0f);
-+                const float panelH = std::min(432.0f, screenHeight - 20.0f);
++                const float panelH = std::min(452.0f, screenHeight - 20.0f);
 +                const float px = (rightBarW >= 224.0f) ? (dstRect.x + dstRect.width + (rightBarW - panelW) * 0.5f) : (screenWidth - panelW - 10.0f);
 +                const float py = std::max(10.0f, (screenHeight - panelH) * 0.5f);
 +
@@ -178,11 +274,14 @@ index 6b767fa..3be9023 100644
 +                    std::snprintf(volBuf, sizeof(volBuf), "MUTED");
 +                else
 +                    std::snprintf(volBuf, sizeof(volBuf), "%d%%", static_cast<int>(std::lround(masterVolume * 100.0f)));
++                const char *scaleLabel = (scaleMode == 0) ? "CAS" : (scaleMode == 1 ? "CRISP" : (scaleMode == 2 ? "SMOOTH" : "CRT"));
++                const char *speedLabel = (speedMode == 1u) ? "1x" : (speedMode == 2u ? "2x" : (speedMode == 4u ? "4x" : "MAX"));
 +                drawToggle("F2", "W Auto-Walk", wasdAutoCross ? "ON" : "OFF", wasdAutoCross);
 +                drawToggle("F3", "Mouse Lock", IsCursorHidden() ? "ON" : "OFF", IsCursorHidden());
-+                drawToggle("F4", "Scaling", smoothFilter ? "SMOOTH" : "CRISP", smoothFilter);
++                drawToggle("F4", "Upscaler", scaleLabel, scaleMode == 0 || scaleMode == 3);
 +                drawToggle("F6", "Audio [/]", volBuf, !audioMuted);
 +                drawToggle("F7", "Perf Badge", showPerfBadge ? "ON" : "OFF", showPerfBadge);
++                drawToggle("F8", "Fast-Fwd", speedLabel, speedMode != 1u);
 +                drawToggle("F11", "Fullscreen", IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) ? "ON" : "OFF", IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE));
 +                drawToggle("F12", "Screenshot", "PNG", false);
 +            }
@@ -243,9 +342,20 @@ index 6b767fa..3be9023 100644
 +            }
 +            if (IsKeyPressed(KEY_F4))
 +            {
-+                smoothFilter = !smoothFilter;
-+                SetTextureFilter(frameTex, smoothFilter ? TEXTURE_FILTER_BILINEAR : TEXTURE_FILTER_POINT);
-+                showToast(smoothFilter ? "Scaling: Smooth (Bilinear)" : "Scaling: Crisp (Point)", 1500);
++                scaleMode = (scaleMode + 1) % (upscaleShaderOk ? 4 : 3);
++                if (!upscaleShaderOk && scaleMode == 0)
++                    scaleMode = 1;
++                SetTextureFilter(frameTex, scaleMode == 1 ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
++                const char *names[4] = {"Upscaler: Sharp CAS", "Upscaler: Crisp (Point)", "Upscaler: Smooth (Bilinear)", "Upscaler: Subtle CRT"};
++                showToast(names[scaleMode], 1600);
++            }
++            if (IsKeyPressed(KEY_F8))
++            {
++                speedMode = (speedMode == 1u) ? 2u : (speedMode == 2u ? 4u : (speedMode == 4u ? 0u : 1u));
++                ps2xSetSpeedMultiplier(speedMode);
++                SetMasterVolume((speedMode == 1u && !audioMuted) ? masterVolume : 0.0f);
++                const char *spMsg = (speedMode == 1u) ? "Speed: 1x (Normal)" : (speedMode == 2u ? "Speed: 2x (Fast-Forward)" : (speedMode == 4u ? "Speed: 4x (Fast-Forward)" : "Speed: MAX (Uncapped)"));
++                showToast(spMsg, 1600);
 +            }
 +            if (IsKeyPressed(KEY_F5))
 +            {
@@ -254,14 +364,14 @@ index 6b767fa..3be9023 100644
 +            if (IsKeyPressed(KEY_F6))
 +            {
 +                audioMuted = !audioMuted;
-+                SetMasterVolume(audioMuted ? 0.0f : masterVolume);
++                SetMasterVolume((speedMode == 1u && !audioMuted) ? masterVolume : 0.0f);
 +                showToast(audioMuted ? "Audio: Muted" : "Audio: Unmuted", 1500);
 +            }
 +            if (IsKeyPressed(KEY_LEFT_BRACKET))
 +            {
 +                masterVolume = std::max(0.0f, masterVolume - 0.1f);
 +                audioMuted = (masterVolume <= 0.001f);
-+                SetMasterVolume(masterVolume);
++                if (speedMode == 1u) SetMasterVolume(masterVolume);
 +                char vb[32];
 +                std::snprintf(vb, sizeof(vb), "Volume: %d%%", static_cast<int>(std::lround(masterVolume * 100.0f)));
 +                showToast(vb, 1500);
@@ -270,7 +380,7 @@ index 6b767fa..3be9023 100644
 +            {
 +                masterVolume = std::min(1.0f, masterVolume + 0.1f);
 +                audioMuted = false;
-+                SetMasterVolume(masterVolume);
++                if (speedMode == 1u) SetMasterVolume(masterVolume);
 +                char vb[32];
 +                std::snprintf(vb, sizeof(vb), "Volume: %d%%", static_cast<int>(std::lround(masterVolume * 100.0f)));
 +                showToast(vb, 1500);
@@ -322,11 +432,14 @@ index 6b767fa..3be9023 100644
          uint8_t pad[32];
          if (m_padBackend.readState(0, 0, pad, sizeof(pad)))
              m_iopSubsystem->setPadState({pad[2], pad[3], pad[4], pad[5], pad[6], pad[7]});
-@@ -2680,6 +2973,10 @@ void PS2Runtime::run()
+@@ -2680,6 +3074,13 @@ void PS2Runtime::run()
          m_debugUiInitialized = false;
      }
      UnloadTexture(frameTex);
 +#if !defined(PLATFORM_VITA)
++    ps2xSetSpeedMultiplier(1u);
++    if (upscaleShaderOk)
++        UnloadShader(upscaleShader);
 +    if (IsCursorHidden())
 +        EnableCursor();
 +#endif
