@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 6b767fa..d135e8e 100644
+index 6b767fa..6034c96 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -382,6 +382,8 @@ namespace
@@ -224,7 +224,7 @@ index 6b767fa..d135e8e 100644
  
      std::atomic<bool> gameThreadFinished{false};
  
-@@ -2649,13 +2841,335 @@ void PS2Runtime::run()
+@@ -2649,13 +2841,354 @@ void PS2Runtime::run()
              (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};
@@ -264,27 +264,29 @@ index 6b767fa..d135e8e 100644
 +            auto drawKeycap = [](float x, float y, float w, float h, const char *label, bool active = false)
 +            {
 +                const Rectangle r{x, y, w, h};
-+                DrawRectangleRounded(r, 0.28f, 6, active ? Color{56, 132, 92, 240} : Color{38, 44, 54, 245});
-+                DrawRectangleRoundedLinesEx(r, 0.28f, 6, 1.0f, active ? Color{122, 224, 162, 255} : Color{118, 130, 148, 220});
++                // Subtle drop shadow + warm keycap fill
++                DrawRectangleRounded({x, y + 1.5f, w, h}, 0.30f, 6, Color{8, 7, 6, 150});
++                DrawRectangleRounded(r, 0.30f, 6, active ? Color{68, 128, 86, 238} : Color{46, 42, 36, 240});
++                DrawRectangleRoundedLinesEx(r, 0.30f, 6, 1.0f, active ? Color{144, 224, 168, 245} : Color{148, 134, 114, 195});
 +                const int tw = MeasureText(label, 10);
-+                DrawText(label, static_cast<int>(x + (w - tw) * 0.5f), static_cast<int>(y + (h - 10.0f) * 0.5f), 10, Color{236, 242, 248, 255});
++                DrawText(label, static_cast<int>(x + (w - tw) * 0.5f), static_cast<int>(y + (h - 10.0f) * 0.5f), 10, Color{246, 240, 228, 255});
 +            };
 +
 +            auto drawPs2Icon = [](float cx, float cy, int kind)
 +            {
-+                DrawCircle(static_cast<int>(cx), static_cast<int>(cy), 8.0f, Color{28, 32, 40, 245});
-+                DrawCircleLines(static_cast<int>(cx), static_cast<int>(cy), 8.0f, Color{84, 94, 110, 220});
++                DrawCircle(static_cast<int>(cx), static_cast<int>(cy), 8.5f, Color{28, 25, 22, 242});
++                DrawCircleLines(static_cast<int>(cx), static_cast<int>(cy), 8.5f, Color{112, 102, 88, 200});
 +                if (kind == 0) // Circle (Red)
-+                    DrawCircleLines(static_cast<int>(cx), static_cast<int>(cy), 4.5f, Color{240, 96, 96, 255});
++                    DrawCircleLines(static_cast<int>(cx), static_cast<int>(cy), 4.6f, Color{244, 102, 98, 255});
 +                else if (kind == 1) // Cross (Blue)
 +                {
-+                    DrawLineEx({cx - 3.8f, cy - 3.8f}, {cx + 3.8f, cy + 3.8f}, 1.8f, Color{102, 168, 255, 255});
-+                    DrawLineEx({cx + 3.8f, cy - 3.8f}, {cx - 3.8f, cy + 3.8f}, 1.8f, Color{102, 168, 255, 255});
++                    DrawLineEx({cx - 3.8f, cy - 3.8f}, {cx + 3.8f, cy + 3.8f}, 1.9f, Color{112, 178, 255, 255});
++                    DrawLineEx({cx + 3.8f, cy - 3.8f}, {cx - 3.8f, cy + 3.8f}, 1.9f, Color{112, 178, 255, 255});
 +                }
 +                else if (kind == 2) // Square (Pink)
-+                    DrawRectangleLines(static_cast<int>(cx - 4.0f), static_cast<int>(cy - 4.0f), 8, 8, Color{232, 128, 206, 255});
++                    DrawRectangleLines(static_cast<int>(cx - 4.0f), static_cast<int>(cy - 4.0f), 8, 8, Color{236, 138, 212, 255});
 +                else // Triangle (Green)
-+                    DrawTriangleLines({cx, cy - 5.0f}, {cx - 4.6f, cy + 3.8f}, {cx + 4.6f, cy + 3.8f}, Color{96, 218, 148, 255});
++                    DrawTriangleLines({cx, cy - 5.0f}, {cx - 4.6f, cy + 3.8f}, {cx + 4.6f, cy + 3.8f}, Color{108, 224, 152, 255});
 +            };
 +
 +            const float rightBarW = screenWidth - (dstRect.x + dstRect.width);
@@ -293,20 +295,21 @@ index 6b767fa..d135e8e 100644
 +
 +            if (drawFullHud)
 +            {
-+                const float panelW = (rightBarW >= 224.0f) ? std::min(234.0f, rightBarW - 16.0f) : std::min(234.0f, screenWidth - 20.0f);
-+                const float panelH = std::min(452.0f, screenHeight - 20.0f);
++                const float panelW = (rightBarW >= 224.0f) ? std::min(238.0f, rightBarW - 14.0f) : std::min(238.0f, screenWidth - 20.0f);
++                const float panelH = std::min(462.0f, screenHeight - 20.0f);
 +                const float px = (rightBarW >= 224.0f) ? (dstRect.x + dstRect.width + (rightBarW - panelW) * 0.5f) : (screenWidth - panelW - 10.0f);
 +                const float py = std::max(10.0f, (screenHeight - panelH) * 0.5f);
 +
-+                DrawRectangleRounded({px, py, panelW, panelH}, 0.04f, 8, Color{14, 17, 22, 226});
-+                DrawRectangleRoundedLinesEx({px, py, panelW, panelH}, 0.04f, 8, 1.2f, Color{84, 96, 114, 200});
++                DrawRectangleRounded({px + 2.0f, py + 3.0f, panelW, panelH}, 0.045f, 8, Color{0, 0, 0, 120});
++                DrawRectangleRounded({px, py, panelW, panelH}, 0.045f, 8, Color{20, 18, 16, 232});
++                DrawRectangleRoundedLinesEx({px, py, panelW, panelH}, 0.045f, 8, 1.2f, Color{134, 120, 100, 175});
 +
-+                float y = py + 10.0f;
-+                DrawText("CONTROLS", static_cast<int>(px + 12.0f), static_cast<int>(y + 2.0f), 14, Color{240, 244, 250, 255});
-+                drawKeycap(px + panelW - 38.0f, y, 26.0f, 18.0f, "F5", true);
-+                y += 24.0f;
-+                DrawLine(static_cast<int>(px + 10.0f), static_cast<int>(y), static_cast<int>(px + panelW - 10.0f), static_cast<int>(y), Color{52, 60, 74, 200});
-+                y += 8.0f;
++                float y = py + 12.0f;
++                DrawText("CONTROLS", static_cast<int>(px + 14.0f), static_cast<int>(y + 2.0f), 13, Color{242, 222, 182, 255});
++                drawKeycap(px + panelW - 64.0f, y, 52.0f, 18.0f, "F5 Hide");
++                y += 25.0f;
++                DrawLine(static_cast<int>(px + 12.0f), static_cast<int>(y), static_cast<int>(px + panelW - 12.0f), static_cast<int>(y), Color{82, 74, 62, 185});
++                y += 10.0f;
 +
 +                // Mini graphic WASD cluster + Mouse silhouette side by side
 +                const float kx = px + 14.0f;
@@ -314,19 +317,19 @@ index 6b767fa..d135e8e 100644
 +                drawKeycap(kx, y + 21.0f, 20.0f, 18.0f, "A");
 +                drawKeycap(kx + 22.0f, y + 21.0f, 20.0f, 18.0f, "S");
 +                drawKeycap(kx + 44.0f, y + 21.0f, 20.0f, 18.0f, "D");
-+                drawKeycap(kx, y + 42.0f, 64.0f, 16.0f, "Shift: Run");
++                drawKeycap(kx, y + 43.0f, 64.0f, 16.0f, "Shift: Run");
 +
 +                // Mouse graphic
 +                const float mx = px + 94.0f;
-+                DrawRectangleRounded({mx, y, 34.0f, 52.0f}, 0.48f, 8, Color{34, 40, 50, 245});
-+                DrawRectangleRoundedLinesEx({mx, y, 34.0f, 52.0f}, 0.48f, 8, 1.2f, Color{122, 134, 154, 230});
-+                DrawLine(static_cast<int>(mx + 17.0f), static_cast<int>(y + 2.0f), static_cast<int>(mx + 17.0f), static_cast<int>(y + 22.0f), Color{110, 122, 140, 220});
-+                DrawLine(static_cast<int>(mx + 2.0f), static_cast<int>(y + 22.0f), static_cast<int>(mx + 32.0f), static_cast<int>(y + 22.0f), Color{110, 122, 140, 220});
-+                DrawRectangleRounded({mx + 15.0f, y + 6.0f, 4.0f, 10.0f}, 0.5f, 4, Color{140, 180, 230, 240});
-+                DrawText("W+Mouse", static_cast<int>(mx + 42.0f), static_cast<int>(y + 6.0f), 10, Color{168, 212, 255, 255});
-+                DrawText("Steer", static_cast<int>(mx + 42.0f), static_cast<int>(y + 18.0f), 10, Color{186, 196, 210, 255});
-+                DrawText("Wheel:L1/R1", static_cast<int>(mx + 42.0f), static_cast<int>(y + 34.0f), 10, Color{150, 162, 178, 255});
-+                y += 66.0f;
++                DrawRectangleRounded({mx, y, 34.0f, 52.0f}, 0.48f, 8, Color{42, 38, 33, 242});
++                DrawRectangleRoundedLinesEx({mx, y, 34.0f, 52.0f}, 0.48f, 8, 1.2f, Color{142, 128, 110, 210});
++                DrawLine(static_cast<int>(mx + 17.0f), static_cast<int>(y + 2.0f), static_cast<int>(mx + 17.0f), static_cast<int>(y + 22.0f), Color{118, 108, 94, 210});
++                DrawLine(static_cast<int>(mx + 2.0f), static_cast<int>(y + 22.0f), static_cast<int>(mx + 32.0f), static_cast<int>(y + 22.0f), Color{118, 108, 94, 210});
++                DrawRectangleRounded({mx + 15.0f, y + 6.0f, 4.0f, 10.0f}, 0.5f, 4, Color{236, 204, 144, 240});
++                DrawText("W+Mouse", static_cast<int>(mx + 42.0f), static_cast<int>(y + 6.0f), 10, Color{242, 222, 182, 255});
++                DrawText("Steer", static_cast<int>(mx + 42.0f), static_cast<int>(y + 18.0f), 10, Color{208, 198, 184, 255});
++                DrawText("Wheel:L1/R1", static_cast<int>(mx + 42.0f), static_cast<int>(y + 34.0f), 10, Color{168, 158, 144, 255});
++                y += 68.0f;
 +
 +                // PS2 Action Rows with colored vector icons
 +                struct ActionRow { int icon; const char *keys; const char *desc; };
@@ -338,35 +341,35 @@ index 6b767fa..d135e8e 100644
 +                };
 +                for (const auto &row : rows)
 +                {
-+                    drawPs2Icon(px + 20.0f, y + 8.0f, row.icon);
-+                    DrawText(row.keys, static_cast<int>(px + 34.0f), static_cast<int>(y + 3.0f), 10, Color{232, 238, 246, 255});
-+                    DrawText(row.desc, static_cast<int>(px + 114.0f), static_cast<int>(y + 3.0f), 10, Color{164, 176, 194, 255});
++                    drawPs2Icon(px + 21.0f, y + 8.0f, row.icon);
++                    DrawText(row.keys, static_cast<int>(px + 36.0f), static_cast<int>(y + 3.0f), 10, Color{244, 238, 228, 255});
++                    DrawText(row.desc, static_cast<int>(px + 118.0f), static_cast<int>(y + 3.0f), 10, Color{190, 180, 166, 255});
 +                    y += 22.0f;
 +                }
 +
 +                // Menu / Pause / Map rows
 +                drawKeycap(px + 12.0f, y, 48.0f, 16.0f, "Arrows");
-+                DrawText("Menu Cursor", static_cast<int>(px + 68.0f), static_cast<int>(y + 3.0f), 10, Color{184, 194, 210, 255});
++                DrawText("Menu Cursor", static_cast<int>(px + 68.0f), static_cast<int>(y + 3.0f), 10, Color{204, 194, 180, 255});
 +                y += 21.0f;
 +                drawKeycap(px + 12.0f, y, 56.0f, 16.0f, "Esc/Ent");
-+                DrawText("Start / Pause", static_cast<int>(px + 74.0f), static_cast<int>(y + 3.0f), 10, Color{184, 194, 210, 255});
++                DrawText("Start / Pause", static_cast<int>(px + 74.0f), static_cast<int>(y + 3.0f), 10, Color{204, 194, 180, 255});
 +                y += 21.0f;
 +                drawKeycap(px + 12.0f, y, 48.0f, 16.0f, "M / M5");
-+                DrawText("Select / Map", static_cast<int>(px + 68.0f), static_cast<int>(y + 3.0f), 10, Color{184, 194, 210, 255});
++                DrawText("Select / Map", static_cast<int>(px + 68.0f), static_cast<int>(y + 3.0f), 10, Color{204, 194, 180, 255});
 +                y += 24.0f;
 +
-+                DrawLine(static_cast<int>(px + 10.0f), static_cast<int>(y), static_cast<int>(px + panelW - 10.0f), static_cast<int>(y), Color{52, 60, 74, 200});
-+                y += 8.0f;
++                DrawLine(static_cast<int>(px + 12.0f), static_cast<int>(y), static_cast<int>(px + panelW - 12.0f), static_cast<int>(y), Color{82, 74, 62, 185});
++                y += 9.0f;
 +
 +                // Live toggle pills
 +                auto drawToggle = [&](const char *key, const char *name, const char *val, bool on)
 +                {
 +                    if (y + 18.0f > py + panelH - 6.0f) return;
 +                    drawKeycap(px + 12.0f, y, 28.0f, 16.0f, key, on);
-+                    DrawText(name, static_cast<int>(px + 46.0f), static_cast<int>(y + 3.0f), 10, Color{196, 206, 220, 255});
++                    DrawText(name, static_cast<int>(px + 46.0f), static_cast<int>(y + 3.0f), 10, Color{216, 206, 192, 255});
 +                    const int vw = MeasureText(val, 10);
-+                    DrawText(val, static_cast<int>(px + panelW - 12.0f - vw), static_cast<int>(y + 3.0f), 10,
-+                             on ? Color{122, 228, 164, 255} : Color{144, 154, 170, 255});
++                    DrawText(val, static_cast<int>(px + panelW - 14.0f - vw), static_cast<int>(y + 3.0f), 10,
++                             on ? Color{144, 228, 170, 255} : Color{162, 152, 138, 255});
 +                    y += 20.0f;
 +                };
 +                char volBuf[16];
@@ -387,43 +390,53 @@ index 6b767fa..d135e8e 100644
 +            }
 +            else if (drawCompactBar)
 +            {
-+                // Sleek 26px bottom control strip for windowed 4:3 (auto-expands to full side HUD in F11 fullscreen)
++                // Polished floating bottom prompt pill (cozy warm glass, generous spacing, F5 to hide)
 +                struct Pill { const char *k; const char *d; int icon; };
 +                const Pill pills[] = {
 +                    {"WASD", "Move", -1},
 +                    {"Shift", "Run", -1},
-+                    {"E/LMB", "Interact", 0},
-+                    {"Spc/RMB", "Back", 1},
++                    {"E / LMB", "Interact", 0},
++                    {"Space / RMB", "Back", 1},
 +                    {"F", "Net", 2},
 +                    {"Tab", "Menu", 3},
 +                    {"Esc", "Pause", -1},
-+                    {"F5", "HUD", -1},
-+                    {"F11", "Full", -1},
++                    {"F5", "Hide", -1},
 +                };
-+                float totalW = 12.0f;
-+                for (const auto &p : pills)
-+                    totalW += static_cast<float>(MeasureText(p.k, 10) + 12 + MeasureText(p.d, 10) + (p.icon >= 0 ? 18 : 6) + 10);
-+                const float barW = std::min(totalW, screenWidth - 16.0f);
-+                const float bx = (screenWidth - barW) * 0.5f;
-+                const float by = screenHeight - 30.0f;
-+                DrawRectangleRounded({bx, by, barW, 24.0f}, 0.3f, 6, Color{14, 17, 22, 205});
-+                DrawRectangleRoundedLinesEx({bx, by, barW, 24.0f}, 0.3f, 6, 1.0f, Color{84, 96, 114, 185});
-+                float cx = bx + 8.0f;
++                float totalW = 16.0f;
++                int count = 0;
 +                for (const auto &p : pills)
 +                {
-+                    const float kw = static_cast<float>(MeasureText(p.k, 10) + 10);
-+                    const float dw = static_cast<float>(MeasureText(p.d, 10));
-+                    const float itemW = kw + dw + (p.icon >= 0 ? 20.0f : 8.0f);
-+                    if (cx + itemW > bx + barW - 4.0f) break;
-+                    drawKeycap(cx, by + 4.0f, kw, 16.0f, p.k);
-+                    cx += kw + 4.0f;
++                    const float itemW = static_cast<float>(MeasureText(p.k, 10) + 12 + MeasureText(p.d, 10) + (p.icon >= 0 ? 22 : 6));
++                    if (count > 0) totalW += 14.0f;
++                    if (totalW + itemW + 8.0f > screenWidth - 20.0f) break;
++                    totalW += itemW;
++                    ++count;
++                }
++                const float barW = totalW + 8.0f;
++                const float barH = 30.0f;
++                const float bx = (screenWidth - barW) * 0.5f;
++                const float by = screenHeight - barH - 10.0f;
++                DrawRectangleRounded({bx + 1.5f, by + 2.5f, barW, barH}, 0.42f, 8, Color{0, 0, 0, 125});
++                DrawRectangleRounded({bx, by, barW, barH}, 0.42f, 8, Color{20, 18, 16, 218});
++                DrawRectangleRoundedLinesEx({bx, by, barW, barH}, 0.42f, 8, 1.0f, Color{138, 124, 104, 165});
++                float cx = bx + 12.0f;
++                for (int i = 0; i < count; ++i)
++                {
++                    const auto &p = pills[i];
++                    if (i > 0)
++                    {
++                        DrawCircle(static_cast<int>(cx - 7.0f), static_cast<int>(by + barH * 0.5f), 1.5f, Color{118, 106, 90, 165});
++                    }
 +                    if (p.icon >= 0)
 +                    {
-+                        drawPs2Icon(cx + 7.0f, by + 12.0f, p.icon);
-+                        cx += 16.0f;
++                        drawPs2Icon(cx + 8.0f, by + barH * 0.5f, p.icon);
++                        cx += 21.0f;
 +                    }
-+                    DrawText(p.d, static_cast<int>(cx), static_cast<int>(by + 7.0f), 10, Color{208, 218, 232, 255});
-+                    cx += dw + 10.0f;
++                    const float kw = static_cast<float>(MeasureText(p.k, 10) + 12);
++                    drawKeycap(cx, by + 6.0f, kw, 18.0f, p.k);
++                    cx += kw + 5.0f;
++                    DrawText(p.d, static_cast<int>(cx), static_cast<int>(by + 10.0f), 10, Color{226, 216, 200, 255});
++                    cx += static_cast<float>(MeasureText(p.d, 10)) + 14.0f;
 +                }
 +            }
 +
@@ -486,9 +499,15 @@ index 6b767fa..d135e8e 100644
 +            }
 +            if (IsKeyPressed(KEY_F5))
 +            {
-+                controlsHudMode = (controlsHudMode + 1) % 3;
-+                const char *hudMsg = (controlsHudMode == 0) ? "Controls HUD: Auto" : (controlsHudMode == 1 ? "Controls HUD: Full" : "Controls HUD: Hidden");
-+                showToast(hudMsg, 1500);
++                const bool shiftHeld = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
++                if (shiftHeld)
++                    controlsHudMode = (controlsHudMode == 1) ? 0 : 1;
++                else
++                    controlsHudMode = (controlsHudMode == 2) ? 0 : 2;
++                const char *hudMsg = (controlsHudMode == 2)
++                    ? "Controls Hidden (F5 to show)"
++                    : (controlsHudMode == 1 ? "Controls HUD: Full Panel" : "Controls Shown (F5 to hide)");
++                showToast(hudMsg, 1600);
 +            }
 +            if (IsKeyPressed(KEY_F6))
 +            {
@@ -561,7 +580,7 @@ index 6b767fa..d135e8e 100644
          uint8_t pad[32];
          if (m_padBackend.readState(0, 0, pad, sizeof(pad)))
              m_iopSubsystem->setPadState({pad[2], pad[3], pad[4], pad[5], pad[6], pad[7]});
-@@ -2680,6 +3194,13 @@ void PS2Runtime::run()
+@@ -2680,6 +3213,13 @@ void PS2Runtime::run()
          m_debugUiInitialized = false;
      }
      UnloadTexture(frameTex);
