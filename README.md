@@ -109,11 +109,12 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 
 ### Controls (Keyboard, Mouse & Gamepad)
 
-In *Boku no Natsuyasumi 2*, character movement holds **Cross (`X`)** to walk/run forward while steering with **D-Pad / Left Stick** (`WASD`).
+`W` `A` `S` `D` automatically holds **Cross (`X`)** alongside D-Pad / Left Stick so Boku walks immediately without holding a second key (press `F1` to toggle; use **Arrow keys** to navigate menus cleanly without `Cross`).
 
 | PS2 Control | Keyboard & Mouse | Classic Fallback |
 | --- | --- | --- |
-| D-Pad / Left Stick (Steer & Menus) | `W` `A` `S` `D` | Arrow keys |
+| Walk / Move (`WASD` + auto-`Cross`) | `W` `A` `S` `D` (`F1` toggles auto-`Cross`) | `Space`/`Shift` + Arrows |
+| Menu Navigation / Pure D-Pad | Arrow keys (`Up`/`Down`/`Left`/`Right`) | — |
 | Cross (`X`) — Walk / Run / Cancel | `Space`, `Left Shift`, Right Click | `X` |
 | Circle (`O`) — Interact / Confirm | `E`, Left Click | `C` |
 | Square (`[]`) — Net / Action | `F`, Middle Click | `Z`, `Numpad 0` |
