@@ -15,7 +15,7 @@ The English localization is the work of [Hilltop and the translation team](#cred
 
 Use **Windows 10 or 11 x64** with **OpenGL 3.3 or newer**. The runner uses the original game executable and disc data. It does not need a separate PS2 BIOS or a PCSX2 installation.
 
-Choose **one** package from the [**v1.0.0 release**](https://github.com/veyvern/boku2-windows-port/releases/tag/v1.0.0).
+Choose **one** package from the [**v1.0.0 release**](https://github.com/veyvern/boku2-recomp/releases/tag/v1.0.0).
 
 | Package | How to start |
 | --- | --- |
