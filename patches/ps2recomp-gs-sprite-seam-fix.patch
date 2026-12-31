@@ -1,6 +1,6 @@
-diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp
---- a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp
-+++ b/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -332,8 +332,7 @@
                  if (stop || !asyncEnabled)
                      return false;
