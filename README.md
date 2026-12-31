@@ -1,71 +1,173 @@
-# Boku no Natsuyasumi 2 — Native Windows Port
+<div align="center">
 
-<p align="center">
-  <strong>Native Windows x64 C++ port of <em>Boku no Natsuyasumi 2</em> (<code>SCPS_150.26</code>)</strong><br />
-  Built with C++ and <a href="https://github.com/ran-j/PS2Recomp">PS2Recomp</a> · 60 f/s · No BIOS or Emulator Required
-</p>
+# Boku no Natsuyasumi 2 for Windows
 
-<p align="center">
-  <img alt="Platform: Windows x64" src="https://img.shields.io/badge/Platform-Windows%20x64-171513.svg" />
-  <img alt="Language: C++" src="https://img.shields.io/badge/Language-C%2B%2B-171513.svg" />
-  <img alt="Release: v1.0.0" src="https://img.shields.io/badge/Release-v1.0.0-2e7d32.svg" />
-</p>
+An unofficial Windows x64 port of the Japanese PlayStation 2 release **SCPS-15026**.<br>
+The project aims to preserve the original visuals, sound and timing while adding keyboard, mouse and gamepad controls.
 
----
+The English localization is the work of [Hilltop and the translation team](#credits).
 
-## Features
+[Quick start](#quick-start) · [Controls](#controls) · [Progress](#progress) · [Building from source](#building-from-source) · [Credits](#credits) · [Rights and distribution](#rights-and-distribution)
 
-- **Native Windows x64 performance:** sustained **59.94–60.0 f/s** with zero audio drops (`~179 MB` RAM, smart CPU thread scaling, minimized-window sleep, 1 ms Windows timer pacing).
-- **100% EE `.text` translation coverage:** all functions mapped via [`ee-entry-seeds.csv`](ee-entry-seeds.csv).
-- **GPU Fullscreen Upscaler (`F4`):** 12-tap GLSL 330 **FSR1 EASU + RCAS** upscaling (default), `Crisp (Point)`, `Smooth (Bilinear)`, and `Subtle CRT`.
-- **Native PC Controls:** `WASD` tank walk/sprint with pressure control, `W` + Mouse smooth steering, `F3` cursor lock, full keyboard + mouse + gamepad support, and compact toggleable on-screen prompts (`F5`).
-- **Save Safety:** native Picture Diary save/load (`mc0.ps2`) with automatic `mc0.ps2.bak` backup on startup.
-- **QoL Hotkeys:** `F11` / `Alt+Enter` borderless fullscreen, `F8` Fast-Forward (`1× / 2× / 4× / Max`), `F6` / `[` / `]` audio mute & volume, `F7` perf badge, `F12` clean framebuffer `.png` screenshot.
+</div>
 
-## Requirements
+## Quick start
 
-- Your own legal dump of the PlayStation 2 disc **`SCPS_150.26`** (`my ps2 game.iso` + `SCPS_150.26` ELF).
-- Windows 10 / 11 x64 with OpenGL 3.3+ graphics.
-- No PlayStation 2 BIOS or emulator is required or included.
+Use **Windows 10 or 11 x64** with **OpenGL 3.3 or newer**. The runner uses the original game executable and disc data. It does not need a separate PS2 BIOS or a PCSX2 installation.
 
-## Quick Launch
+Choose **one** package from the [**v1.0.0 release**](https://github.com/veyvern/boku2-windows-port/releases/tag/v1.0.0).
 
-1. Place `SCPS_150.26` and your `.iso` (`..\my ps2 game.iso` or `data\game.iso`) beside the runner.
-2. Double-click **`BokuNoNatsuyasumi2.exe`** (or **`play.cmd`**, or drag your `.iso` onto `play.cmd`).
-3. A blank `mc0.ps2` memory card is created automatically if none exists.
+| Package | How to start |
+| --- | --- |
+| `BokuNoNatsuyasumi2-full-v1.0.0.exe` | Download this file alone, run it and open **Boku no Natsuyasumi 2** from the Start menu. Includes the game files without personal saves. |
+| `BokuNoNatsuyasumi2-Setup-v1.0.0.exe` | Install, then use the **Open Install Folder** shortcut to add your own game files as shown below. |
+| `BokuNoNatsuyasumi2-Windows-x64-v1.0.0.zip` | Extract the archive. Find the folder containing `BokuNoNatsuyasumi2.exe` and add your own game files there. |
 
-## Controls (Keyboard, Mouse & Gamepad)
+**For the last two packages,** use files you are authorized to use. Create the `data` folder if needed, then launch `BokuNoNatsuyasumi2.exe`.
 
-*Boku no Natsuyasumi 2* uses tank movement with pressure-sensitive walk/run: **`W`** walks smoothly (35% `Cross` pressure — ideal for sneaking up on bugs), **`Left Shift + W`** sprints (100% `Cross` pressure), **move the mouse left/right while holding `W`** to steer smoothly (press **`F3`** to toggle cursor lock; `Esc` or `Alt+Tab` auto-unlocks), **`A` / `D`** turns left/right in place, and **`S`** turns around/backs up. In menus and Picture Diary Save/Load, use **Arrow keys** to move the cursor, **`E`** (or **Left Click**) to confirm, and **`Space`** (or **Right Click**) to go back.
+```text
+BokuNoNatsuyasumi2.exe
+ps2EntryRunner-unified-v7.exe
+SCPS_150.26                    ← original game executable (ELF)
+data/
+    game.iso                   ← disc image
+```
 
-| Control | Keyboard & Mouse | Classic Fallback |
-| --- | --- | --- |
-| Walk / Sprint / Turn | `W` (Walk), `Shift + W` (Sprint), `W` + Mouse (Steer), `A`/`D` (Turn), `S` (Back) | `Space`/`Shift` + Arrows |
-| Menu Navigation / D-Pad | Arrow keys (`Up`/`Down`/`Left`/`Right`) | — |
-| Cross (`✕`) — Run / Cancel | `Space`, `Left Shift`, Right Click | `X` |
-| Circle (`○`) — Interact / Confirm | `E`, Left Click | `C` |
-| Square (`□`) — Bug Net / Action | `F`, Middle Click | `Z`, `Numpad 0` |
-| Triangle (`△`) — In-Game Menu | `Tab`, `T`, `Mouse4` (Side) | `V`, `Numpad 1` |
-| Start — Pause / Title Start | `Enter`, `P`, `Esc` | `Enter` |
-| Select — Map / View | `M`, `Backspace`, `Mouse5` (Extra) | — |
-| L1 / R1 | `Q` (Wheel Up) / `R` (Wheel Down) | — |
-| L2 / R2 | `1` (`Left Ctrl`) / `3` (`Right Shift`) | — |
-| L3 / R3 | `G` (`Left Alt`) / `H` (`Right Ctrl`) | — |
-| Right Stick (Camera) | Mouse movement, `I` `J` `K` `L` | Gamepad Right Stick |
-| Toggle `W` Auto-Walk | `F2` (ON by default) | — |
-| Toggle Mouse Cursor Lock | `F3` (auto-unlocks on `Esc` / `Alt+Tab`) | — |
-| Cycle GPU Upscaler | `F4` (`FSR1 EASU+RCAS` -> `Crisp` -> `Smooth` -> `CRT`) | — |
-| Hide / Show Button Prompts | `F5` (compact bar by default; `Shift+F5` full side panel) | — |
-| Audio Mute / Volume | `F6` (Mute), `[` / `]` (Volume -/+10%) | — |
-| Toggle Mini Perf Badge | `F7` (`f/s` + audio drops) | — |
-| Fast-Forward / Turbo | `F8` (`1×` -> `2×` -> `4×` -> `Max`) | — |
-| Borderless Fullscreen | `F11`, `Alt+Enter` | — |
-| Clean Screenshot | `F12` (`screenshots/capture_*.png`) | — |
-| Exit Window | `Alt+F4` / Window `X` | Window Close |
+<details>
+<summary>Prefer to keep the disc image elsewhere?</summary>
 
-## Building from Source
+Leave `SCPS_150.26` beside the runner and drag the ISO onto [`play.cmd`](play.cmd). You can also pass the path in PowerShell.
 
-1. Check out pinned PS2Recomp revision `a25c97a4284aab547cbf6f50758238c8cf4ac827`.
-2. Apply the baseline runtime/IOP patches and the 31 sequential patches listed in [`notes/native-startup.md`](notes/native-startup.md#opt-in-runtime-performance-patches).
-3. Translate `SCPS_150.26` using [`ee-entry-seeds.csv`](ee-entry-seeds.csv) and build Release x64 with MSVC/CMake.
-4. Optional local Windows Setup installer: run [`installer/build-installer.cmd`](installer/build-installer.cmd) with Inno Setup installed (bundles your local disc image into `local/installer/output/BokuNoNatsuyasumi2-Setup.exe`; disc data stays local).
+```powershell
+.\play.cmd "D:\Games\Boku2\game.iso"
+```
+
+</details>
+
+> **Saves** live in `mc0.ps2` beside the game executable. The runtime creates a blank card on first access if the folder is writable. Follow the game’s formatting prompt for a new card.
+>
+> **Back up an existing card before changing builds or reinstalling.**
+
+<details>
+<summary>Check the game files or troubleshoot startup</summary>
+
+Run this in the launcher folder to compare your files with the tested English-language build of SCPS-15026. Other revisions and translations can produce different hashes.
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\SCPS_150.26', '.\data\game.iso'
+```
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `SCPS_150.26` | 1,751,788 | `ecdac5741e092099e08834ea16b785cdfd70bc750855caa6c4dd28fc689cb6b1` |
+| `data\game.iso` | 3,576,135,680 | `12a906c0eb77af89bf64729a6d1241a1f9481973d1d85744a0d54e364de095c2` |
+
+- **Missing runner** — GitHub’s source archive contains patches and build inputs. Use a compiled runner with the launcher.
+- **Missing disc** — The Windows launcher checks `data\game.iso`. Pass the ISO path explicitly when using `play.cmd`.
+- **Different hash** — Check the disc revision and file integrity. Renaming a different revision cannot make its code addresses match.
+
+</details>
+
+## Controls
+
+- Hold <kbd>W</kbd> to walk, add <kbd>Left Shift</kbd> to sprint and move the mouse to steer.
+- In menus and the Picture Diary, use the <kbd>arrow keys</kbd>, <kbd>E</kbd> to confirm and <kbd>Space</kbd> to go back.
+
+| Action | Keyboard and mouse |
+| --- | --- |
+| Turn or back up | <kbd>A</kbd> / <kbd>D</kbd> to turn, <kbd>S</kbd> to back up |
+| Interact · Circle | <kbd>E</kbd>, left click or <kbd>C</kbd> |
+| Run or cancel · Cross | <kbd>Space</kbd>, <kbd>Left Shift</kbd>, right click or <kbd>X</kbd> |
+| Bug net · Square | <kbd>F</kbd>, middle click, <kbd>Z</kbd> or <kbd>Numpad 0</kbd> |
+| Menu · Triangle | <kbd>Tab</kbd>, <kbd>T</kbd>, <kbd>Mouse 4</kbd>, <kbd>V</kbd> or <kbd>Numpad 1</kbd> |
+| Start / Select | <kbd>Enter</kbd>, <kbd>P</kbd> or <kbd>Esc</kbd> / <kbd>M</kbd>, <kbd>Backspace</kbd> or <kbd>Mouse 5</kbd> |
+| Camera | Mouse or <kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd> |
+
+<details>
+<summary>Shoulder buttons, stick clicks and PC shortcuts</summary>
+
+| Input | Action |
+| --- | --- |
+| <kbd>Q</kbd> / <kbd>R</kbd> or wheel up / down | L1 / R1 |
+| <kbd>1</kbd> or <kbd>Left Ctrl</kbd> / <kbd>3</kbd> or <kbd>Right Shift</kbd> | L2 / R2 |
+| <kbd>G</kbd> or <kbd>Left Alt</kbd> / <kbd>H</kbd> or <kbd>Right Ctrl</kbd> | L3 / R3 |
+| <kbd>F2</kbd> / <kbd>F3</kbd> | Toggle automatic walk input / mouse lock |
+| <kbd>F4</kbd> | Cycle FSR1, crisp, smooth and CRT filters |
+| <kbd>F5</kbd> / <kbd>Shift+F5</kbd> | Toggle prompts / full controls panel |
+| <kbd>F6</kbd> / <kbd>[</kbd> / <kbd>]</kbd> | Mute / volume down / volume up |
+| <kbd>F7</kbd> | Show guest speed and audio drops |
+| <kbd>F8</kbd> | Cycle 1×, 2×, 4× and maximum speed |
+| <kbd>F11</kbd> or <kbd>Alt+Enter</kbd> | Toggle borderless fullscreen |
+| <kbd>F12</kbd> | Save a PNG in `screenshots` |
+| <kbd>Alt+F4</kbd> | Exit |
+
+</details>
+
+## Progress
+
+The target is **59.94 guest fields per second** at normal speed with responsive input, matching pixels and matching source audio. The window’s frame rate alone cannot confirm game speed.
+
+| Area | What has been verified |
+| --- | --- |
+| **Gameplay** | Native boot, New Game, the ferry, pier and bedroom, and early gameplay through Day 3. |
+| **Picture Diary** | A v7 development build wrote a Day 2 save and loaded it into Day 3 after a fresh start. |
+| **Performance** | A short v1.0.0 check recorded 60.1 guest fields/s with zero underruns and zero dropped audio frames in that sample. |
+| **Remaining work** | Verify sustained speed, full-game progression and visual and audio parity. An earlier reload test recorded dropped frames even with zero underruns. |
+
+> **For a useful bug report,** include the build, Windows version, CPU and GPU, where the problem starts, the shortest steps to reproduce it, and what you expected. For timing issues, set <kbd>F8</kbd> to **1×** and include the <kbd>F7</kbd> readings.
+>
+> Leave out game data, saves and personal paths.
+
+## Building from source
+
+[PS2Recomp](https://github.com/ran-j/PS2Recomp) translates the game’s Emotion Engine code to C++. The runner links that code with `ps2xRuntime` and `ps2xIOP`. The CPU handles PS2 graphics emulation, while OpenGL presents and scales the image.
+
+> **This checkout is a patch set.** A fresh clone lacks the generated game code, the complete title configuration and some local optimizations used by the v7 runner. The steps below describe the build process. Reproducing the release binary from a clean clone remains open.
+
+1. Start with Git, CMake 3.21 or newer, MSVC with C++20 support and a Windows SDK. Check out the [pinned upstream revision](https://github.com/ran-j/PS2Recomp/tree/a25c97a4284aab547cbf6f50758238c8cf4ac827).
+
+   ```powershell
+   git clone https://github.com/ran-j/PS2Recomp.git
+   git -C PS2Recomp checkout --detach a25c97a4284aab547cbf6f50758238c8cf4ac827
+   git -C PS2Recomp submodule update --init --recursive
+   ```
+
+2. Follow the [startup notes](notes/native-startup.md) for the baseline [runtime patches](patches/). Apply the [31 optional performance patches](notes/native-startup.md#opt-in-runtime-performance-patches) in the documented order.
+
+3. Use the [upstream Ghidra export](https://github.com/ran-j/PS2Recomp/blob/a25c97a4284aab547cbf6f50758238c8cf4ac827/ps2xRecomp/tools/ghidra/ExportPS2Functions.java) to create a TOML configuration and function map for the verified ELF. Merge [`ee-entry-seeds.csv`](ee-entry-seeds.csv) into the map before running `ps2_recomp`. The CSV supplies additional entry points.
+
+4. Compile the generated C++ and patched runtime for Release x64. Launch the resulting runner with [`play.cmd`](play.cmd) or the [Windows launcher](installer/launcher.cpp).
+
+[`build-installer.cmd`](installer/build-installer.cmd) compiles the launcher and invokes Inno Setup. It expects a prebuilt runner, local artwork and a specific Visual Studio installation.
+
+- The [default recipe](installer/BokuNoNatsuyasumi2.iss) also packages the local memory card.
+- The [alternate recipe](installer/BokuNoNatsuyasumi2-Public.iss) omits the ISO, ELF and card.
+
+Inspect the compiled file list before sharing any build.
+
+## Credits
+
+**Original game** — Developed by Millennium Kitchen and published by Sony Computer Entertainment.
+
+**English translation** — [Hilltop’s original release and credits](https://www.patreon.com/hilltopworks/posts/boku-no-2-patch-92070798) document the team behind the English patch.
+
+| Contributor | Work |
+| --- | --- |
+| **Hilltop** | Led the localization, reverse engineering and programming |
+| **Cargodin** | Localization support |
+| **OldGameBox** | Graphics and video editing |
+| **blamerobots** | Graphics editing |
+| **SnowyAria** | Additional audio transcription |
+| **Oculin and gwendolyn** | Playtesting |
+
+**Tools and references** — Thanks to the [PS2Recomp](https://github.com/ran-j/PS2Recomp), [raylib](https://github.com/raysan5/raylib), [PCSX2](https://github.com/PCSX2/pcsx2), [PS2SDK](https://github.com/ps2dev/ps2sdk) and [Ghidra](https://github.com/NationalSecurityAgency/ghidra) contributors.
+
+[Hilltop’s tools](https://github.com/HilltopWorks/BokuNoNatsuyasumi2) also helped document the game’s archive format.
+
+## Rights and distribution
+
+This is an independent preservation project, unaffiliated with Millennium Kitchen or Sony Computer Entertainment. The original game, artwork, audio and trademarks belong to their respective rights holders.
+
+[PS2Recomp’s GPLv3 license](https://github.com/ran-j/PS2Recomp/blob/a25c97a4284aab547cbf6f50758238c8cf4ac827/LICENSE) applies to its covered code. When distributing covered binaries, provide the required notices, license and corresponding source under its terms. Review [raylib’s license](https://github.com/raysan5/raylib/blob/5.5/LICENSE) as well. These licenses grant no rights to the original game.
+
+> Preservation is the motivation for this work. The [U.S. video game preservation exemption](https://www.copyright.gov/title37/201/37cfr201-40.html) addresses specific access-control restrictions under limited conditions. It does not grant general permission to redistribute games.
