@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index db8c789..f54bf08 100644
+index db8c789..3ddb52d 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -332,8 +332,7 @@ namespace
@@ -12,7 +12,42 @@ index db8c789..f54bf08 100644
                  {
                      useCaptured = true;
                      return false;
-@@ -1355,8 +1354,9 @@ namespace
+@@ -772,10 +771,13 @@ namespace
+         switch (psm)
+         {
+         case GS_PSM_CT24:
++        case GS_PSM_Z24:
+             a = (texa.aem && rgbZero) ? 0u : texa.ta0;
+             break;
+         case GS_PSM_CT16:
+         case GS_PSM_CT16S:
++        case GS_PSM_Z16:
++        case GS_PSM_Z16S:
+             if ((a & 0x80u) != 0u)
+                 a = texa.ta1;
+             else
+@@ -1185,7 +1187,7 @@ namespace
+         return static_cast<uint16_t>(((r >> 3) & 0x1Fu) |
+                                      (((g >> 3) & 0x1Fu) << 5) |
+                                      (((b >> 3) & 0x1Fu) << 10) |
+-                                     ((a >= 0x40u) ? 0x8000u : 0u));
++                                     ((a >= 0x80u) ? 0x8000u : 0u));
+     }
+ 
+     void decodeDisplaySize(uint64_t display64, uint32_t &outWidth, uint32_t &outHeight)
+@@ -1193,9 +1195,10 @@ namespace
+         const uint32_t dw = static_cast<uint32_t>((display64 >> 32) & 0x0FFFu);
+         const uint32_t dh = static_cast<uint32_t>((display64 >> 44) & 0x07FFu);
+         const uint32_t magh = static_cast<uint32_t>((display64 >> 23) & 0x0Fu);
++        const uint32_t magv = static_cast<uint32_t>((display64 >> 27) & 0x03u);
+ 
+         outWidth = (dw + 1u) / (magh + 1u);
+-        outHeight = dh + 1u;
++        outHeight = (dh + 1u) / (magv + 1u);
+         if (outWidth < 64u || outHeight < 64u)
+         {
+             outWidth = kDefaultDisplayWidth;
+@@ -1355,8 +1358,9 @@ namespace
  
      uint8_t blendPresentationChannel(uint8_t src, uint8_t dst, uint32_t factor)
      {
@@ -23,7 +58,7 @@ index db8c789..f54bf08 100644
      }
  
      uint32_t countNonBlackPixels(const std::vector<uint8_t> &pixels, uint32_t width, uint32_t height)
-@@ -1898,6 +1898,16 @@ namespace
+@@ -1898,6 +1902,16 @@ namespace
              return 0u;
          }
      }
@@ -40,7 +75,7 @@ index db8c789..f54bf08 100644
  }
  
  void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
-@@ -1984,16 +1994,17 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -1984,16 +1998,17 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
          {
              const GSVertex &v0 = batch.vertices[0];
              const GSVertex &v1 = batch.vertices[1];
@@ -68,7 +103,7 @@ index db8c789..f54bf08 100644
              const int unclippedX1 = x0 + spanX - 1;
              const int unclippedY1 = y0 + spanY - 1;
              const bool visible = !(unclippedX1 < ctx.scissor.x0 || x0 > ctx.scissor.x1 ||
-@@ -2024,6 +2035,7 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -2024,6 +2039,7 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
                      bool oneToOneSelf = false;
                      bool snapshotSelf = false;
                      bool deferredSelf = false;
@@ -76,7 +111,7 @@ index db8c789..f54bf08 100644
                      PageSpan actualTex{};
                      const uint32_t tbw = std::max<uint32_t>(ctx.tex0.tbw, 1u);
                      const uint32_t tpsm = ctx.tex0.psm;
-@@ -2040,10 +2052,10 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -2040,10 +2056,10 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
                          float u0f, v0f, u1f, v1f;
                          if (state.prim.fst)
                          {
@@ -91,18 +126,20 @@ index db8c789..f54bf08 100644
                          }
                          else
                          {
-@@ -2054,6 +2066,10 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -2054,6 +2070,12 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
                              u1f = (v1.s / q1) * static_cast<float>(texW);
                              v1f = (v1.t / q1) * static_cast<float>(texH);
                          }
 +                        if (swappedX) std::swap(u0f, u1f);
 +                        if (swappedY) std::swap(v0f, v1f);
-+                        const float texCenterOffX = (state.prim.fst && (v0.u & 0xFu) != 0u) ? 0.0f : 0.5f;
-+                        const float texCenterOffY = (state.prim.fst && (v0.v & 0xFu) != 0u) ? 0.0f : 0.5f;
++                        const uint16_t startU = swappedX ? v1.u : v0.u;
++                        const uint16_t startV = swappedY ? v1.v : v0.v;
++                        const float texCenterOffX = (state.prim.fst && (startU & 0xFu) != 0u) ? 0.0f : 0.5f;
++                        const float texCenterOffY = (state.prim.fst && (startV & 0xFu) != 0u) ? 0.0f : 0.5f;
                          const float spriteW = std::max(1.0f, static_cast<float>(spanX));
                          const float spriteH = std::max(1.0f, static_cast<float>(spanY));
                          const uint64_t clamp = ctx.clamp;
-@@ -2084,7 +2100,7 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -2084,7 +2106,7 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
                          bool colsSameOrAfter = true;
                          for (int x = drawX0; x <= drawX1; ++x)
                          {
@@ -111,7 +148,7 @@ index db8c789..f54bf08 100644
                              const TextureAxis ax = PrepareTextureAxis(axisCoord(u0f + (u1f - u0f) * tx, texW), texW, wrapU, minUc, maxUc, state.linearFilter);
                              if (x == drawX0) firstU = ax.c0;
                              if (x == drawX1) lastU = state.linearFilter ? ax.c1 : ax.c0;
-@@ -2109,7 +2125,7 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -2109,7 +2131,7 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
                          bool rowsSameOrAfter = true;
                          for (int y = drawY0; y <= drawY1; ++y)
                          {
@@ -120,7 +157,7 @@ index db8c789..f54bf08 100644
                              const TextureAxis ay = PrepareTextureAxis(axisCoord(v0f + (v1f - v0f) * ty, texH), texH, wrapV, minVc, maxVc, state.linearFilter);
                              if (y == drawY0) firstV = ay.c0;
                              if (y == drawY1)
-@@ -2195,6 +2211,9 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -2195,6 +2217,9 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
                                       tpsm == GS_PSM_CT32 && (tbp0 % 32u) == 0u && !indexedTex && !state.texa.aem)
                              {
                                  deferredSelf = true;
@@ -130,7 +167,7 @@ index db8c789..f54bf08 100644
                              }
                          }
                      }
-@@ -2323,6 +2342,70 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -2323,6 +2348,70 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
                              ExpandClut(state, clutBuf.data());
                              clutPtr = clutBuf.data();
                          }
@@ -201,7 +238,7 @@ index db8c789..f54bf08 100644
                          runDeferredRows(drawY0, drawY1 + 1, clutPtr);
                          return;
                      }
-@@ -5010,7 +5093,7 @@ GSCpuBackend::TextureAxis GSCpuBackend::PrepareTextureAxis(float coordinate, int
+@@ -5010,7 +5099,7 @@ GSCpuBackend::TextureAxis GSCpuBackend::PrepareTextureAxis(float coordinate, int
      TextureAxis axis{};
      if (!linear)
      {
@@ -210,7 +247,7 @@ index db8c789..f54bf08 100644
          return axis;
      }
      const float sample = coordinate - 0.5f;
-@@ -5103,24 +5186,31 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5103,24 +5192,31 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
      const GSVertex &v1 = batch.vertices[1];
      const auto &ctx = state.context;
  
@@ -251,7 +288,7 @@ index db8c789..f54bf08 100644
      const int unclippedX1 = unclippedX0 + spanX - 1;
      const int unclippedY1 = unclippedY0 + spanY - 1;
  
-@@ -5152,10 +5242,10 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5152,10 +5248,10 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
          float u0f, v0f, u1f, v1f;
          if (state.prim.fst)
          {
@@ -266,7 +303,7 @@ index db8c789..f54bf08 100644
          }
          else
          {
-@@ -5167,6 +5257,13 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5167,6 +5263,15 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
              v1f = (v1.t / q1) * static_cast<float>(texH);
          }
  
@@ -274,13 +311,15 @@ index db8c789..f54bf08 100644
 +            std::swap(u0f, u1f);
 +        if (swappedY)
 +            std::swap(v0f, v1f);
-+        const float texCenterOffX = (state.prim.fst && (v0.u & 0xFu) != 0u) ? 0.0f : 0.5f;
-+        const float texCenterOffY = (state.prim.fst && (v0.v & 0xFu) != 0u) ? 0.0f : 0.5f;
++        const uint16_t startU = swappedX ? v1.u : v0.u;
++        const uint16_t startV = swappedY ? v1.v : v0.v;
++        const float texCenterOffX = (state.prim.fst && (startU & 0xFu) != 0u) ? 0.0f : 0.5f;
++        const float texCenterOffY = (state.prim.fst && (startV & 0xFu) != 0u) ? 0.0f : 0.5f;
 +
          float spriteW = static_cast<float>(spanX);
          float spriteH = static_cast<float>(spanY);
          if (spriteW < 1.0f)
-@@ -5200,7 +5297,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5200,7 +5305,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
          columns.resize(static_cast<size_t>(drawX1 - drawX0 + 1));
          for (int x = drawX0; x <= drawX1; ++x)
          {
@@ -289,7 +328,7 @@ index db8c789..f54bf08 100644
              float texUf = u0f + (u1f - u0f) * tx;
              columns[static_cast<size_t>(x - drawX0)] =
                  PrepareTextureAxis(axisCoordinate(texUf, texW), texW, wrapU, minU, maxU, state.linearFilter);
-@@ -5208,7 +5305,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5208,7 +5313,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
  
          const PixelPipeline pipe = MakePixelPipeline(state, raster);
          const TextureSampler sampler = MakeTextureSampler(state, *raster.cache, raster.clut);
@@ -298,7 +337,7 @@ index db8c789..f54bf08 100644
          {
              struct DeferredWrite
              {
-@@ -5278,7 +5375,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5278,7 +5383,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
  
                  for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
                  {
@@ -307,7 +346,7 @@ index db8c789..f54bf08 100644
                      float texVf = v0f + (v1f - v0f) * ty;
                      const TextureAxis row = PrepareTextureAxis(axisCoordinate(texVf, texH), texH, wrapV, minV, maxV, state.linearFilter);
                      const uint32_t r0PageRow = (static_cast<uint32_t>(row.c0) >> 5u) * tbw;
-@@ -5289,6 +5386,8 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5289,6 +5394,8 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                      const float fy = row.frac;
                      const uint32_t dstPageRow = (static_cast<uint32_t>(y) >> 5u) * fbwLocal;
                      const auto &dstTbl = GSMem::PageTableC32[0][static_cast<uint32_t>(y) & 31u];
@@ -316,7 +355,7 @@ index db8c789..f54bf08 100644
  
                      for (int x = drawX0; x <= drawX1; ++x)
                      {
-@@ -5299,7 +5398,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5299,7 +5406,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                              const uint32_t u0 = static_cast<uint32_t>(col.c0);
                              const uint32_t p00 = ((baseTexPage + r0PageRow + (u0 >> 6u)) & 511u) << 13u;
                              switchFast(p00);
@@ -325,7 +364,7 @@ index db8c789..f54bf08 100644
                          }
                          else
                          {
-@@ -5312,7 +5411,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5312,7 +5419,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                              {
                                  const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
                                  switchFast(p00);
@@ -334,7 +373,7 @@ index db8c789..f54bf08 100644
                                  std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
                                  std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
                                  std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
-@@ -5325,13 +5424,13 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5325,13 +5432,13 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                                  const uint32_t p01 = ((baseTexPage + r1PageRow + uc0) & 511u) << 13u;
                                  const uint32_t p11 = ((baseTexPage + r1PageRow + uc1) & 511u) << 13u;
                                  switchFast(p00);
@@ -352,7 +391,7 @@ index db8c789..f54bf08 100644
                              }
                              const float fx = col.frac;
                              if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
-@@ -5405,6 +5504,10 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5405,6 +5512,10 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                          flushFast();
                      }
                  }
@@ -363,7 +402,7 @@ index db8c789..f54bf08 100644
                  if (raster.stats)
                  {
                      const uint64_t box = static_cast<uint64_t>(raster.lastRow(drawY1) - raster.firstRow(drawY0) + 1) *
-@@ -5425,7 +5528,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5425,7 +5536,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                  const uint8_t depthBytes = (pipe.zpsm == GS_PSM_Z16 || pipe.zpsm == GS_PSM_Z16S) ? 2u : 4u;
                  for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
                  {
@@ -372,7 +411,7 @@ index db8c789..f54bf08 100644
                      float texVf = v0f + (v1f - v0f) * ty;
                      const TextureAxis row = PrepareTextureAxis(axisCoordinate(texVf, texH), texH, wrapV, minV, maxV, state.linearFilter);
                      const uint32_t r0PageRow = (static_cast<uint32_t>(row.c0) >> 5u) * tbw;
-@@ -5433,6 +5536,9 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5433,6 +5544,9 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                      const bool sameCT32RowPage = alignedCT32Tex && (!sampler.linear || (r0PageRow == r1PageRow));
                      const auto &c32Row0 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c0) & 31u];
                      const auto &c32Row1 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c1) & 31u];
@@ -382,7 +421,7 @@ index db8c789..f54bf08 100644
                      const float fy = row.frac;
                      SpanPixels span;
  
-@@ -5462,7 +5568,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5462,7 +5576,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                                      {
                                          const uint32_t p00 = ((baseTexPage + r0PageRow + ucFirst) & 511u) << 13u;
                                          switchPage(p00);
@@ -391,7 +430,16 @@ index db8c789..f54bf08 100644
                                          span.count = run;
                                          for (int i = 0; i < run; ++i)
                                          {
-@@ -5624,7 +5730,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5611,7 +5725,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+                                 const uint32_t u0 = static_cast<uint32_t>(col.c0);
+                                 const uint32_t p00 = ((baseTexPage + r0PageRow + (u0 >> 6u)) & 511u) << 13u;
+                                 switchPage(p00);
+-                                std::memcpy(&texel, m_vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
++                                std::memcpy(&texel, r0Vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
+                             }
+                             else
+                             {
+@@ -5624,7 +5738,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                                  {
                                      const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
                                      switchPage(p00);
@@ -400,7 +448,7 @@ index db8c789..f54bf08 100644
                                      std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
                                      std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
                                      std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
-@@ -5637,13 +5743,13 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5637,13 +5751,13 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                                      const uint32_t p01 = ((baseTexPage + r1PageRow + uc0) & 511u) << 13u;
                                      const uint32_t p11 = ((baseTexPage + r1PageRow + uc1) & 511u) << 13u;
                                      switchPage(p00);
@@ -418,7 +466,7 @@ index db8c789..f54bf08 100644
                                  }
                                  const float fx = col.frac;
                                  if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
-@@ -5799,6 +5905,10 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5799,6 +5913,10 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
                      flushDeferred();
                  }
              }
@@ -429,7 +477,7 @@ index db8c789..f54bf08 100644
              if (raster.stats)
              {
                  const uint64_t box = static_cast<uint64_t>(raster.lastRow(drawY1) - raster.firstRow(drawY0) + 1) *
-@@ -5812,7 +5922,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
+@@ -5812,7 +5930,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
          }
          for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
          {
@@ -438,7 +486,96 @@ index db8c789..f54bf08 100644
              float texVf = v0f + (v1f - v0f) * ty;
              const TextureAxis row = PrepareTextureAxis(axisCoordinate(texVf, texH), texH, wrapV, minV, maxV, state.linearFilter);
  
-@@ -6769,13 +6879,10 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch, const RasterContext &
+@@ -6303,8 +6421,8 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+                         for (int i = 0; i < count; ++i)
+                         {
+                             const float w0 = w0s[i], w1 = w1s[i], w2 = w2s[i];
+-                            const uint16_t iu = static_cast<uint16_t>(v0.u * w0 + v1.u * w1 + v2.u * w2);
+-                            const uint16_t iv = static_cast<uint16_t>(v0.v * w0 + v1.v * w1 + v2.v * w2);
++                            const uint16_t iu = static_cast<uint16_t>(std::clamp(v0.u * w0 + v1.u * w1 + v2.u * w2, 0.0f, 16383.0f));
++                            const uint16_t iv = static_cast<uint16_t>(std::clamp(v0.v * w0 + v1.v * w1 + v2.v * w2, 0.0f, 16383.0f));
+                             axesU[i] = PrepareTextureAxis(static_cast<float>(iu) * (1.0f / 16.0f), sampler.texW, sampler.wrapU, sampler.minU, sampler.maxU, sampler.linear);
+                             axesV[i] = PrepareTextureAxis(static_cast<float>(iv) * (1.0f / 16.0f), sampler.texH, sampler.wrapV, sampler.minV, sampler.maxV, sampler.linear);
+                         }
+@@ -6497,11 +6615,12 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+                                                                           static_cast<uint8_t>(texel & 0xFF), static_cast<uint8_t>((texel >> 8) & 0xFF),
+                                                                           static_cast<uint8_t>((texel >> 16) & 0xFF), static_cast<uint8_t>((texel >> 24) & 0xFF));
+                         const uint8_t fog = pipe.fge ? clampU8(static_cast<int>(v0.fog * w0 + v1.fog * w1 + v2.fog * w2 + 0.5f)) : 0u;
++                        const u32 zi = static_cast<u32>(std::clamp(z + 0.5, 0.0, 4294967295.0));
+                         if constexpr (staged)
+                         {
+                             const int k = span.count++;
+                             span.x[k] = xs[i];
+-                            span.z[k] = static_cast<int>(static_cast<u32>(z + 0.5));
++                            span.z[k] = static_cast<int>(zi);
+                             span.r[k] = color.r;
+                             span.g[k] = color.g;
+                             span.b[k] = color.b;
+@@ -6510,7 +6629,7 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+                         }
+                         else
+                         {
+-                            writtenPixels += WritePixelFor<kFrame, kDepth>(pipe, xs[i], y, static_cast<u32>(z + 0.5), color.r, color.g, color.b,
++                            writtenPixels += WritePixelFor<kFrame, kDepth>(pipe, xs[i], y, zi, color.r, color.g, color.b,
+                                                                            color.a, fog) ? 1u : 0u;
+                         }
+                     }
+@@ -6582,8 +6701,8 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+                     float texUf, texVf;
+                     if (state.prim.fst)
+                     {
+-                        const uint16_t iu = static_cast<uint16_t>(v0.u * w0 + v1.u * w1 + v2.u * w2);
+-                        const uint16_t iv = static_cast<uint16_t>(v0.v * w0 + v1.v * w1 + v2.v * w2);
++                        const uint16_t iu = static_cast<uint16_t>(std::clamp(v0.u * w0 + v1.u * w1 + v2.u * w2, 0.0f, 16383.0f));
++                        const uint16_t iv = static_cast<uint16_t>(std::clamp(v0.v * w0 + v1.v * w1 + v2.v * w2, 0.0f, 16383.0f));
+                         texUf = static_cast<float>(iu) / 16.0f;
+                         texVf = static_cast<float>(iv) / 16.0f;
+                     }
+@@ -6636,11 +6755,12 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+                                                                       static_cast<uint8_t>(texel & 0xFF), static_cast<uint8_t>((texel >> 8) & 0xFF),
+                                                                       static_cast<uint8_t>((texel >> 16) & 0xFF), static_cast<uint8_t>((texel >> 24) & 0xFF));
+                     const uint8_t fog = clampU8(static_cast<int>(v0.fog * w0 + v1.fog * w1 + v2.fog * w2 + 0.5f));
++                    const u32 zi = static_cast<u32>(std::clamp(z + 0.5, 0.0, 4294967295.0));
+                     if constexpr (staged)
+                     {
+                         const int k = span.count++;
+                         span.x[k] = xs[i];
+-                        span.z[k] = static_cast<int>(static_cast<u32>(z + 0.5));
++                        span.z[k] = static_cast<int>(zi);
+                         span.r[k] = color.r;
+                         span.g[k] = color.g;
+                         span.b[k] = color.b;
+@@ -6649,7 +6769,7 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+                     }
+                     else
+                     {
+-                        writtenPixels += WritePixelFor<kFrame, kDepth>(pipe, xs[i], y, static_cast<u32>(z + 0.5), color.r, color.g, color.b,
++                        writtenPixels += WritePixelFor<kFrame, kDepth>(pipe, xs[i], y, zi, color.r, color.g, color.b,
+                                                                        color.a, fog) ? 1u : 0u;
+                     }
+                 }
+@@ -6696,8 +6816,8 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+                 uint16_t iu, iv;
+                 if (state.prim.fst)
+                 {
+-                    iu = static_cast<uint16_t>(v0.u * w0 + v1.u * w1 + v2.u * w2);
+-                    iv = static_cast<uint16_t>(v0.v * w0 + v1.v * w1 + v2.v * w2);
++                    iu = static_cast<uint16_t>(std::clamp(v0.u * w0 + v1.u * w1 + v2.u * w2, 0.0f, 16383.0f));
++                    iv = static_cast<uint16_t>(std::clamp(v0.v * w0 + v1.v * w1 + v2.v * w2, 0.0f, 16383.0f));
+                     is = 0.0f;
+                     it = 0.0f;
+                     iq = 1.0f;
+@@ -6737,7 +6857,8 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+             }
+ 
+             const uint8_t fog = clampU8(static_cast<int>(v0.fog * w0 + v1.fog * w1 + v2.fog * w2 + 0.5f));
+-            writtenPixels += WritePixel(pipe, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog) ? 1u : 0u;
++            const u32 zi = static_cast<u32>(std::clamp(z + 0.5, 0.0, 4294967295.0));
++            writtenPixels += WritePixel(pipe, x, y, zi, r, g, b, a, fog) ? 1u : 0u;
+         }
+     }
+     if (raster.stats)
+@@ -6769,13 +6890,10 @@ void GSCpuBackend::DrawLine(const GSPrimitiveBatch &batch, const RasterContext &
      const auto &ctx = state.context;
      const PixelPipeline pipe = MakePixelPipeline(state, raster);
  
@@ -456,7 +593,30 @@ index db8c789..f54bf08 100644
  
      int dx = std::abs(x1 - x0);
      int dy = -std::abs(y1 - y0);
-@@ -7781,15 +7888,13 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
+@@ -7611,7 +7729,11 @@ bool GSCpuBackend::ClearFramebufferNow(const GSContext &context, uint32_t rgba)
+     const WriteVramFunc write = m_writeVramFuncs[context.frame.psm & 0x3Fu];
+     const ReadVramFunc read = m_readVramFuncs[context.frame.psm & 0x3Fu];
+     const bool sixteen = context.frame.psm == GS_PSM_CT16 || context.frame.psm == GS_PSM_CT16S;
+-    const uint32_t mask = sixteen ? static_cast<uint16_t>(context.frame.fbmsk) : context.frame.fbmsk;
++    const uint32_t fbmsk32 = context.frame.fbmsk;
++    const uint32_t mask = sixteen
++        ? (((fbmsk32 >> 3u) & 0x1Fu) | (((fbmsk32 >> 11u) & 0x1Fu) << 5u) |
++           (((fbmsk32 >> 19u) & 0x1Fu) << 10u) | ((fbmsk32 & 0x80000000u) ? 0x8000u : 0u))
++        : fbmsk32;
+     const uint32_t source = sixteen ? encodeFramePixelPSMCT16(r, g, b, a)
+                                     : static_cast<uint32_t>(r) | (static_cast<uint32_t>(g) << 8u) |
+                                           (static_cast<uint32_t>(b) << 16u) | (static_cast<uint32_t>(a) << 24u);
+@@ -7742,6 +7864,9 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
+         shown.display2 = m_capturedDisplay.display2;
+         shown.bgcolor = m_capturedDisplay.bgcolor;
+         shown.vsyncTick = m_capturedDisplay.vsyncTick;
++        shown.hasPreferredSource = m_capturedDisplay.hasPreferredSource;
++        shown.preferredSource = m_capturedDisplay.preferredSource;
++        shown.preferredDestFbp = m_capturedDisplay.preferredDestFbp;
+         return true;
+     };
+ 
+@@ -7781,15 +7906,13 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
              }
              else
              {
@@ -474,7 +634,7 @@ index db8c789..f54bf08 100644
                  if (!captured && !stopping)
                  {
                      uint64_t target = 0u;
-@@ -7914,22 +8019,6 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -7914,22 +8037,6 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
          if (pixels.empty() && !CopyFrameToHostRgba(displayFrame, width, sourceHeight, pixels, preserveAlpha, true, true, origin.x, origin.y))
              return false;
  
@@ -497,7 +657,7 @@ index db8c789..f54bf08 100644
          if (expandFrame)
          {
              const size_t stride = kHostFrameWidth * 4u;
-@@ -7972,7 +8061,7 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -7972,7 +8079,7 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
                  {
                      const uint8_t *src = crt1.data() + (y * kHostFrameWidth + x) * 4u;
                      uint8_t *dst = result.pixels.data() + (y * kHostFrameWidth + x) * 4u;
@@ -506,3 +666,30 @@ index db8c789..f54bf08 100644
                      dst[0] = blendPresentationChannel(src[0], dst[0], factor);
                      dst[1] = blendPresentationChannel(src[1], dst[1], factor);
                      dst[2] = blendPresentationChannel(src[2], dst[2], factor);
+@@ -7990,8 +8097,25 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+     result.width = valid1 ? width1 : width2;
+     result.height = valid1 ? height1 : height2;
+     GSFrameReg selected = displayFrame;
+-    if (!copySource(displayFrame, origin, result.width, result.height, true, false, selected, result.pixels, result.usedPreferred))
++    const bool blendWithBgColor = valid1 && !valid2 && pmode.slbg;
++    if (!copySource(displayFrame, origin, result.width, result.height, !blendWithBgColor, blendWithBgColor, selected, result.pixels, result.usedPreferred))
+         return {};
++    if (blendWithBgColor)
++    {
++        const uint8_t bgR = static_cast<uint8_t>(request.bgcolor);
++        const uint8_t bgG = static_cast<uint8_t>(request.bgcolor >> 8u);
++        const uint8_t bgB = static_cast<uint8_t>(request.bgcolor >> 16u);
++        for (uint32_t y = 0; y < result.height; ++y)
++            for (uint32_t x = 0; x < result.width; ++x)
++            {
++                uint8_t *px = result.pixels.data() + (y * kHostFrameWidth + x) * 4u;
++                const uint32_t factor = pmode.mmod ? pmode.alp : px[3];
++                px[0] = blendPresentationChannel(px[0], bgR, factor);
++                px[1] = blendPresentationChannel(px[1], bgG, factor);
++                px[2] = blendPresentationChannel(px[2], bgB, factor);
++                px[3] = 255u;
++            }
++    }
+     normalizePresentationAlpha(result.pixels, result.width, result.height);
+     result.displayFbp = displayFrame.fbp;
+     result.sourceFbp = selected.fbp;
