@@ -8,7 +8,7 @@ cl /nologo /O2 /EHsc /MD /DUNICODE /D_UNICODE launcher.cpp launcher.res user32.l
 
 where iscc >nul 2>&1
 if errorlevel 1 (
-    echo [error] Inno Setup (iscc) not found in PATH. Install with: scoop install extras/inno-setup
+    echo [error] Inno Setup iscc not found in PATH. Install with: scoop install extras/inno-setup
     exit /b 1
 )
 iscc "%~dp0BokuNoNatsuyasumi2.iss" || exit /b 1
