@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 6b767fa..202929d 100644
+index 6b767fa..3f0a586 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -382,6 +382,8 @@ namespace
@@ -31,11 +31,11 @@ index 6b767fa..202929d 100644
          InitAudioDevice();
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
-@@ -2558,6 +2573,96 @@ void PS2Runtime::run()
+@@ -2558,6 +2573,183 @@ void PS2Runtime::run()
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
      UnloadImage(blank);
-+    // 0 = Sharp-Bilinear + CAS (default), 1 = Crisp (Point), 2 = Smooth (Bilinear), 3 = Subtle CRT + CAS
++    // 0 = FSR1 EASU+RCAS (default), 1 = Crisp (Point), 2 = Smooth (Bilinear), 3 = Subtle CRT (FSR1 + Scanlines)
 +    int scaleMode = 0;
 +    SetTextureFilter(frameTex, TEXTURE_FILTER_BILINEAR);
 +#if !defined(PLATFORM_VITA)
@@ -50,27 +50,114 @@ index 6b767fa..202929d 100644
 +uniform int uMode;
 +out vec4 finalColor;
 +
-+vec3 sampleSharp(vec2 uv)
++vec3 fetchTexel(vec2 tc)
 +{
-+    vec2 p = uv * uTexSize;
-+    vec2 scale = max(vec2(1.0), uDstSize / max(uSrcSize, vec2(1.0)));
-+    vec2 f = clamp((fract(p) - 0.5) * scale + 0.5, 0.0, 1.0);
-+    vec2 snapped = (floor(p) + f) / uTexSize;
-+    return texture(texture0, snapped).rgb;
++    vec2 clamped = clamp(tc, vec2(0.5), uSrcSize - vec2(0.5));
++    return texture(texture0, clamped / uTexSize).rgb;
 +}
 +
-+vec3 applyCas(vec2 uv, vec3 c)
++float luma3(vec3 c)
 +{
-+    vec2 inv = 1.0 / uTexSize;
-+    vec3 n = texture(texture0, uv + vec2(0.0, -inv.y)).rgb;
-+    vec3 s = texture(texture0, uv + vec2(0.0,  inv.y)).rgb;
-+    vec3 w = texture(texture0, uv + vec2(-inv.x, 0.0)).rgb;
-+    vec3 e = texture(texture0, uv + vec2( inv.x, 0.0)).rgb;
-+    vec3 mn = min(min(min(n, s), min(w, e)), c);
-+    vec3 mx = max(max(max(n, s), max(w, e)), c);
-+    vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(0.0001)), 0.0, 1.0);
-+    vec3 weight = -0.14 * sqrt(amp);
-+    return clamp((c + weight * (n + s + w + e)) / (1.0 + 4.0 * weight), 0.0, 1.0);
++    return dot(c, vec3(0.299, 0.587, 0.114));
++}
++
++void easuSet(inout vec2 dir, inout float len, float w, float lC, float lN, float lS, float lW, float lE)
++{
++    float dx = lE - lW;
++    float dy = lS - lN;
++    float dMax = max(abs(lW - lC), abs(lE - lC));
++    float lenX = (dMax > 1e-4) ? clamp(abs(dx) / dMax, 0.0, 1.0) : 0.0;
++    float dMaxY = max(abs(lN - lC), abs(lS - lC));
++    float lenY = (dMaxY > 1e-4) ? clamp(abs(dy) / dMaxY, 0.0, 1.0) : 0.0;
++    dir += vec2(dx, dy) * w;
++    len += max(lenX * lenX, lenY * lenY) * w;
++}
++
++void easuTap(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 lenScale, float lob, float clp, vec3 c)
++{
++    vec2 v;
++    v.x = (off.x * dir.x + off.y * dir.y) * lenScale.x;
++    v.y = (-off.x * dir.y + off.y * dir.x) * lenScale.y;
++    float d2 = min(dot(v, v), clp);
++    float wB = 0.4 * d2 - 1.0;
++    float wA = lob * d2 - 1.0;
++    wB *= wB;
++    wA *= wA;
++    float w = wB * wA;
++    aC += c * w;
++    aW += w;
++}
++
++vec3 sampleFsrEasuRcas(vec2 uv)
++{
++    vec2 pp = uv * uTexSize - 0.5;
++    vec2 fp = floor(pp);
++    vec2 f = pp - fp;
++    vec2 base = fp + 0.5;
++
++    // 12-tap cross neighborhood around inner quad (f0,g0,j0,k0)
++    vec3 b0 = fetchTexel(base + vec2( 0.0, -1.0));
++    vec3 c0 = fetchTexel(base + vec2( 1.0, -1.0));
++    vec3 e0 = fetchTexel(base + vec2(-1.0,  0.0));
++    vec3 f0 = fetchTexel(base + vec2( 0.0,  0.0));
++    vec3 g0 = fetchTexel(base + vec2( 1.0,  0.0));
++    vec3 h0 = fetchTexel(base + vec2( 2.0,  0.0));
++    vec3 i0 = fetchTexel(base + vec2(-1.0,  1.0));
++    vec3 j0 = fetchTexel(base + vec2( 0.0,  1.0));
++    vec3 k0 = fetchTexel(base + vec2( 1.0,  1.0));
++    vec3 l0 = fetchTexel(base + vec2( 2.0,  1.0));
++    vec3 n0 = fetchTexel(base + vec2( 0.0,  2.0));
++    vec3 o0 = fetchTexel(base + vec2( 1.0,  2.0));
++
++    float lb = luma3(b0), lc = luma3(c0);
++    float le = luma3(e0), lf = luma3(f0), lg = luma3(g0), lh = luma3(h0);
++    float li = luma3(i0), lj = luma3(j0), lk = luma3(k0), ll = luma3(l0);
++    float ln = luma3(n0), lo = luma3(o0);
++
++    vec2 dir = vec2(0.0);
++    float len = 0.0;
++    easuSet(dir, len, (1.0 - f.x) * (1.0 - f.y), lf, lb, lj, le, lg);
++    easuSet(dir, len,        f.x  * (1.0 - f.y), lg, lc, lk, lf, lh);
++    easuSet(dir, len, (1.0 - f.x) *        f.y , lj, lf, ln, li, lk);
++    easuSet(dir, len,        f.x  *        f.y , lk, lg, lo, lj, ll);
++
++    float dirR = dot(dir, dir);
++    if (dirR < 1e-5)
++        dir = vec2(1.0, 0.0);
++    else
++        dir *= inversesqrt(dirR);
++
++    len = clamp(len * 0.5, 0.0, 1.0);
++    len *= len;
++    float stretch = 1.0 / max(abs(dir.x), abs(dir.y));
++    vec2 lenScale = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
++    float lob = 0.5 - 0.29 * len;
++    float clp = 1.0 / lob;
++
++    vec3 aC = vec3(0.0);
++    float aW = 0.0;
++    easuTap(aC, aW, vec2( 0.0, -1.0) - f, dir, lenScale, lob, clp, b0);
++    easuTap(aC, aW, vec2( 1.0, -1.0) - f, dir, lenScale, lob, clp, c0);
++    easuTap(aC, aW, vec2(-1.0,  0.0) - f, dir, lenScale, lob, clp, e0);
++    easuTap(aC, aW, vec2( 0.0,  0.0) - f, dir, lenScale, lob, clp, f0);
++    easuTap(aC, aW, vec2( 1.0,  0.0) - f, dir, lenScale, lob, clp, g0);
++    easuTap(aC, aW, vec2( 2.0,  0.0) - f, dir, lenScale, lob, clp, h0);
++    easuTap(aC, aW, vec2(-1.0,  1.0) - f, dir, lenScale, lob, clp, i0);
++    easuTap(aC, aW, vec2( 0.0,  1.0) - f, dir, lenScale, lob, clp, j0);
++    easuTap(aC, aW, vec2( 1.0,  1.0) - f, dir, lenScale, lob, clp, k0);
++    easuTap(aC, aW, vec2( 2.0,  1.0) - f, dir, lenScale, lob, clp, l0);
++    easuTap(aC, aW, vec2( 0.0,  2.0) - f, dir, lenScale, lob, clp, n0);
++    easuTap(aC, aW, vec2( 1.0,  2.0) - f, dir, lenScale, lob, clp, o0);
++
++    vec3 min4 = min(min(f0, g0), min(j0, k0));
++    vec3 max4 = max(max(f0, g0), max(j0, k0));
++    vec3 col = clamp(aC / max(aW, 1e-4), min4, max4);
++
++    // Gentle RCAS sharpening pass using inner quad neighbors
++    vec3 amp = clamp(min(min4, 1.0 - max4) / max(max4, vec3(1e-4)), 0.0, 1.0);
++    vec3 wSharp = -0.14 * sqrt(amp);
++    col = clamp((col + wSharp * (f0 + g0 + j0 + k0)) / (1.0 + 4.0 * wSharp), 0.0, 1.0);
++    return col;
 +}
 +
 +void main()
@@ -78,7 +165,7 @@ index 6b767fa..202929d 100644
 +    vec3 col;
 +    if (uMode == 0 || uMode == 3)
 +    {
-+        col = applyCas(fragTexCoord, sampleSharp(fragTexCoord));
++        col = sampleFsrEasuRcas(fragTexCoord);
 +        if (uMode == 3)
 +        {
 +            float scan = 0.90 + 0.10 * sin(fragTexCoord.y * uTexSize.y * 6.2831853);
@@ -128,7 +215,7 @@ index 6b767fa..202929d 100644
  
      std::atomic<bool> gameThreadFinished{false};
  
-@@ -2649,13 +2754,335 @@ void PS2Runtime::run()
+@@ -2649,13 +2841,335 @@ void PS2Runtime::run()
              (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};
@@ -278,7 +365,7 @@ index 6b767fa..202929d 100644
 +                    std::snprintf(volBuf, sizeof(volBuf), "MUTED");
 +                else
 +                    std::snprintf(volBuf, sizeof(volBuf), "%d%%", static_cast<int>(std::lround(masterVolume * 100.0f)));
-+                const char *scaleLabel = (scaleMode == 0) ? "CAS" : (scaleMode == 1 ? "CRISP" : (scaleMode == 2 ? "SMOOTH" : "CRT"));
++                const char *scaleLabel = (scaleMode == 0) ? "FSR1" : (scaleMode == 1 ? "CRISP" : (scaleMode == 2 ? "SMOOTH" : "CRT"));
 +                const char *speedLabel = (speedMode == 1u) ? "1x" : (speedMode == 2u ? "2x" : (speedMode == 4u ? "4x" : "MAX"));
 +                drawToggle("F2", "W Auto-Walk", wasdAutoCross ? "ON" : "OFF", wasdAutoCross);
 +                drawToggle("F3", "Mouse Lock", IsCursorHidden() ? "ON" : "OFF", IsCursorHidden());
@@ -377,7 +464,7 @@ index 6b767fa..202929d 100644
 +                if (!upscaleShaderOk && scaleMode == 0)
 +                    scaleMode = 1;
 +                SetTextureFilter(frameTex, scaleMode == 1 ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
-+                const char *names[4] = {"Upscaler: Sharp CAS", "Upscaler: Crisp (Point)", "Upscaler: Smooth (Bilinear)", "Upscaler: Subtle CRT"};
++                const char *names[4] = {"Upscaler: FSR1 EASU+RCAS", "Upscaler: Crisp (Point)", "Upscaler: Smooth (Bilinear)", "Upscaler: Subtle CRT (FSR1)"};
 +                showToast(names[scaleMode], 1600);
 +            }
 +            if (IsKeyPressed(KEY_F8))
@@ -465,7 +552,7 @@ index 6b767fa..202929d 100644
          uint8_t pad[32];
          if (m_padBackend.readState(0, 0, pad, sizeof(pad)))
              m_iopSubsystem->setPadState({pad[2], pad[3], pad[4], pad[5], pad[6], pad[7]});
-@@ -2680,6 +3107,13 @@ void PS2Runtime::run()
+@@ -2680,6 +3194,13 @@ void PS2Runtime::run()
          m_debugUiInitialized = false;
      }
      UnloadTexture(frameTex);
