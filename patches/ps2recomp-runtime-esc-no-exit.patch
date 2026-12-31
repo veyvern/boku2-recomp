@@ -1,16 +1,37 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 6b767fa..b2aa26b 100644
+index 6b767fa..54e3891 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -896,6 +896,7 @@ bool PS2Runtime::initialize(const char *title)
+@@ -896,6 +896,19 @@ bool PS2Runtime::initialize(const char *title)
  #else
          SetConfigFlags(FLAG_WINDOW_RESIZABLE);
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
 +        SetExitKey(KEY_NULL);
++        {
++            const int mon = GetCurrentMonitor();
++            const int monW = GetMonitorWidth(mon);
++            const int monH = GetMonitorHeight(mon);
++            const int targetW = HOST_WINDOW_WIDTH * 2;
++            const int targetH = HOST_WINDOW_HEIGHT * 2;
++            if (monW >= targetW && monH >= targetH + 80)
++            {
++                SetWindowSize(targetW, targetH);
++                SetWindowPosition((monW - targetW) / 2, (monH - targetH) / 2);
++            }
++        }
          InitAudioDevice();
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
-@@ -2656,6 +2657,32 @@ void PS2Runtime::run()
+@@ -2558,6 +2571,8 @@ void PS2Runtime::run()
+     Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
+     Texture2D frameTex = LoadTextureFromImage(blank);
+     UnloadImage(blank);
++    bool smoothFilter = false;
++    SetTextureFilter(frameTex, TEXTURE_FILTER_POINT);
+ 
+     std::atomic<bool> gameThreadFinished{false};
+ 
+@@ -2656,6 +2671,37 @@ void PS2Runtime::run()
          }
          EndDrawing();
  
@@ -21,6 +42,11 @@ index 6b767fa..b2aa26b 100644
 +            if (IsKeyPressed(KEY_F11) || (altHeld && IsKeyPressed(KEY_ENTER)))
 +            {
 +                ToggleBorderlessWindowed();
++            }
++            if (IsKeyPressed(KEY_F4))
++            {
++                smoothFilter = !smoothFilter;
++                SetTextureFilter(frameTex, smoothFilter ? TEXTURE_FILTER_BILINEAR : TEXTURE_FILTER_POINT);
 +            }
 +            if (IsKeyPressed(KEY_F3))
 +            {
@@ -43,7 +69,7 @@ index 6b767fa..b2aa26b 100644
          uint8_t pad[32];
          if (m_padBackend.readState(0, 0, pad, sizeof(pad)))
              m_iopSubsystem->setPadState({pad[2], pad[3], pad[4], pad[5], pad[6], pad[7]});
-@@ -2680,6 +2707,10 @@ void PS2Runtime::run()
+@@ -2680,6 +2726,10 @@ void PS2Runtime::run()
          m_debugUiInitialized = false;
      }
      UnloadTexture(frameTex);

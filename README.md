@@ -127,6 +127,7 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 | Right Stick (Camera) | Mouse movement, `I` `J` `K` `L` | Gamepad Right Stick |
 | Toggle `WASD` auto-`Cross` | `F2` (starts ON) | — |
 | Toggle Mouse Cursor Lock | `F3` (auto-unlocks on `Esc` / `Alt+Tab`) | — |
+| Toggle Crisp / Smooth Scaling | `F4` (`POINT` / `BILINEAR`; starts at 2× `1280×896` if monitor fits) | — |
 | Borderless Fullscreen | `F11`, `Alt+Enter` | — |
 | Exit Window | `Alt+F4` / Window `X` | Window Close |
 
