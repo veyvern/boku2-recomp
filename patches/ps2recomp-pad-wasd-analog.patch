@@ -23,7 +23,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
  
      constexpr uint16_t PAD_LEFT = 0x0080u;
      constexpr uint16_t PAD_DOWN = 0x0040u;
-@@ -40,6 +50,8 @@
+@@ -40,6 +50,8 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
      uint16_t btns = 0xFFFFu;
      constexpr int kGamepad = 0;
      const bool useGamepad = IsGamepadAvailable(kGamepad);
@@ -32,7 +32,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
      auto clearBit = [&btns](uint16_t mask)
      { btns &= ~mask; };
  
-@@ -82,41 +94,112 @@
+@@ -82,41 +94,112 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
          float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
          float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
          float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
@@ -44,38 +44,9 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
          data[5] = static_cast<uint8_t>(128 + ry * 127);
      }
 -    else
--    {
--        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
--            clearBit(PAD_UP);
--        if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))
--            clearBit(PAD_DOWN);
--        if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A))
--            clearBit(PAD_LEFT);
--        if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
--            clearBit(PAD_RIGHT);
--        if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
--            clearBit(PAD_CROSS);
--        if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
--            clearBit(PAD_CIRCLE);
--        if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
--            clearBit(PAD_SQUARE);
--        if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
--            clearBit(PAD_TRIANGLE);
--        if (IsKeyDown(KEY_Q))
--            clearBit(PAD_L1);
--        if (IsKeyDown(KEY_E))
--            clearBit(PAD_R1);
--        if (IsKeyDown(KEY_LEFT_SHIFT))
--            clearBit(PAD_L2);
--        if (IsKeyDown(KEY_RIGHT_SHIFT))
--            clearBit(PAD_R2);
--        if (IsKeyDown(KEY_ENTER))
--            clearBit(PAD_START);
--        if (IsKeyDown(KEY_TAB))
--            clearBit(PAD_SELECT);
 +
 +    // Native PC keyboard + mouse controls (merged with gamepad when idle):
-+    // Move (WASD)               : W/A/S/D -> D-Pad + Left Stick + Cross (walk immediately; F1 toggles auto-Cross)
++    // Move (WASD)               : W/A/S/D -> D-Pad + Left Stick + Cross (walk immediately; F2 toggles auto-Cross)
 +    // Menu / Pure D-Pad         : Arrow keys -> D-Pad + Left Stick (no Cross)
 +    // Walk / Run / Cross (X)    : Space / Left Shift / Right Click / X
 +    // Interact / Circle (O)     : E / Left Click / C
@@ -87,11 +58,11 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +    // L3 / R3                   : G or Left Alt / H or Right Ctrl
 +    // Right Stick (Camera)      : Mouse movement / I, J, K, L
 +    static bool s_wasdAutoCross = true;
-+    static bool s_f1Prev = false;
-+    const bool f1Down = IsKeyDown(KEY_F1);
-+    if (f1Down && !s_f1Prev)
++    static bool s_f2Prev = false;
++    const bool f2Down = IsKeyDown(KEY_F2);
++    if (f2Down && !s_f2Prev)
 +        s_wasdAutoCross = !s_wasdAutoCross;
-+    s_f1Prev = f1Down;
++    s_f2Prev = f2Down;
 +
 +    const bool wasdUp = IsKeyDown(KEY_W);
 +    const bool wasdDown = IsKeyDown(KEY_S);
@@ -139,7 +110,35 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +        clearBit(PAD_SELECT);
 +
 +    if (!gamepadLeftStickActive)
-+    {
+     {
+-        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
+-            clearBit(PAD_UP);
+-        if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))
+-            clearBit(PAD_DOWN);
+-        if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A))
+-            clearBit(PAD_LEFT);
+-        if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
+-            clearBit(PAD_RIGHT);
+-        if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
+-            clearBit(PAD_CROSS);
+-        if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
+-            clearBit(PAD_CIRCLE);
+-        if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
+-            clearBit(PAD_SQUARE);
+-        if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
+-            clearBit(PAD_TRIANGLE);
+-        if (IsKeyDown(KEY_Q))
+-            clearBit(PAD_L1);
+-        if (IsKeyDown(KEY_E))
+-            clearBit(PAD_R1);
+-        if (IsKeyDown(KEY_LEFT_SHIFT))
+-            clearBit(PAD_L2);
+-        if (IsKeyDown(KEY_RIGHT_SHIFT))
+-            clearBit(PAD_R2);
+-        if (IsKeyDown(KEY_ENTER))
+-            clearBit(PAD_START);
+-        if (IsKeyDown(KEY_TAB))
+-            clearBit(PAD_SELECT);
 +        if (kbLeft != kbRight)
 +            data[6] = kbLeft ? 0u : 255u;
 +        else if (kbLeft && kbRight)
