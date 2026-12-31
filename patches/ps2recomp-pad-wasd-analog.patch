@@ -7,9 +7,9 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +#include <algorithm>
 +#include <cmath>
  #include <cstring>
-+
-+extern "C" void ps2xIopSetCrossPressure(uint8_t value) noexcept;
  
++extern "C" void ps2xIopSetCrossPressure(uint8_t value) noexcept;
++
  namespace
  {
      constexpr uint8_t kPadAnalogMarker = 0x73;
@@ -27,7 +27,16 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
  
      constexpr uint16_t PAD_LEFT = 0x0080u;
      constexpr uint16_t PAD_DOWN = 0x0040u;
-@@ -40,6 +54,8 @@
+@@ -37,9 +51,17 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+     data[3] = 0xFF;
+     data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
+ 
++    if (!IsWindowFocused() || IsWindowMinimized())
++    {
++        ps2xIopSetCrossPressure(kPadRunPressure);
++        return true;
++    }
++
      uint16_t btns = 0xFFFFu;
      constexpr int kGamepad = 0;
      const bool useGamepad = IsGamepadAvailable(kGamepad);
@@ -36,7 +45,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
      auto clearBit = [&btns](uint16_t mask)
      { btns &= ~mask; };
  
-@@ -82,41 +98,117 @@
+@@ -82,41 +104,117 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
          float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
          float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
          float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
@@ -48,35 +57,6 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
          data[5] = static_cast<uint8_t>(128 + ry * 127);
      }
 -    else
--    {
--        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
--            clearBit(PAD_UP);
--        if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))
--            clearBit(PAD_DOWN);
--        if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A))
--            clearBit(PAD_LEFT);
--        if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
--            clearBit(PAD_RIGHT);
--        if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
--            clearBit(PAD_CROSS);
--        if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
--            clearBit(PAD_CIRCLE);
--        if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
--            clearBit(PAD_SQUARE);
--        if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
--            clearBit(PAD_TRIANGLE);
--        if (IsKeyDown(KEY_Q))
--            clearBit(PAD_L1);
--        if (IsKeyDown(KEY_E))
--            clearBit(PAD_R1);
--        if (IsKeyDown(KEY_LEFT_SHIFT))
--            clearBit(PAD_L2);
--        if (IsKeyDown(KEY_RIGHT_SHIFT))
--            clearBit(PAD_R2);
--        if (IsKeyDown(KEY_ENTER))
--            clearBit(PAD_START);
--        if (IsKeyDown(KEY_TAB))
--            clearBit(PAD_SELECT);
 +
 +    // Native PC keyboard + mouse controls (merged with gamepad when idle):
 +    // Move (WASD tank controls) : W -> Forward (Up + Cross), A/D -> Turn Left/Right, S -> Back/Turn (F2 toggles W auto-Cross)
@@ -85,7 +65,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +    // Interact / Circle (O)     : E / Left Click / C
 +    // Action / Square ([])      : F / Middle Click / Z / Numpad 0
 +    // Menu / Triangle (/\)      : Tab / T / V / Numpad 1
-+    // Start / Select            : Enter or P / M or Backspace
++    // Start / Select            : Enter or P or Esc / M or Backspace
 +    // L1 / R1                   : Q or Wheel Up / R or Wheel Down
 +    // L2 / R2                   : 1 or Left Ctrl / 3 or Right Shift
 +    // L3 / R3                   : G or Left Alt / H or Right Ctrl
@@ -142,13 +122,41 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +        clearBit(PAD_L3);
 +    if (IsKeyDown(KEY_H) || IsKeyDown(KEY_RIGHT_CONTROL))
 +        clearBit(PAD_R3);
-+    if (IsKeyDown(KEY_ENTER) || IsKeyDown(KEY_P))
++    if (IsKeyDown(KEY_ENTER) || IsKeyDown(KEY_P) || IsKeyDown(KEY_ESCAPE))
 +        clearBit(PAD_START);
 +    if (IsKeyDown(KEY_M) || IsKeyDown(KEY_BACKSPACE))
 +        clearBit(PAD_SELECT);
 +
 +    if (!gamepadLeftStickActive)
-+    {
+     {
+-        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
+-            clearBit(PAD_UP);
+-        if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))
+-            clearBit(PAD_DOWN);
+-        if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A))
+-            clearBit(PAD_LEFT);
+-        if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
+-            clearBit(PAD_RIGHT);
+-        if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
+-            clearBit(PAD_CROSS);
+-        if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
+-            clearBit(PAD_CIRCLE);
+-        if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
+-            clearBit(PAD_SQUARE);
+-        if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
+-            clearBit(PAD_TRIANGLE);
+-        if (IsKeyDown(KEY_Q))
+-            clearBit(PAD_L1);
+-        if (IsKeyDown(KEY_E))
+-            clearBit(PAD_R1);
+-        if (IsKeyDown(KEY_LEFT_SHIFT))
+-            clearBit(PAD_L2);
+-        if (IsKeyDown(KEY_RIGHT_SHIFT))
+-            clearBit(PAD_R2);
+-        if (IsKeyDown(KEY_ENTER))
+-            clearBit(PAD_START);
+-        if (IsKeyDown(KEY_TAB))
+-            clearBit(PAD_SELECT);
 +        if (kbLeft != kbRight)
 +            data[6] = kbLeft ? 0u : 255u;
 +        else if (kbLeft && kbRight)

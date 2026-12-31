@@ -507,6 +507,7 @@ RULES = [
         "patterns": [
             r"(^|/)ps2_pad\.(h|hpp|cpp)$",
             r"^patches/ps2recomp-pad-wasd-analog\.patch$",
+            r"^patches/ps2recomp-runtime-esc-no-exit\.patch$",
             r"^local/testing-accel/pad-wasd-fix/",
         ],
         "tests": ["ps2_pad_wasd", "iop_ctest"],

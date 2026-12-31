@@ -1,3 +1,14 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_sio2.h b/ps2xIOP/src/emulator/core/iop_sio2.h
+--- a/ps2xIOP/src/emulator/core/iop_sio2.h
++++ b/ps2xIOP/src/emulator/core/iop_sio2.h
+@@ -35,6 +35,7 @@ namespace ps2x::iop::detail
+         // Flash programming can only clear bits; erase is what sets them again.
+         void write(const uint8_t *source, size_t size);
+         void eraseBlock();
++        void sync();
+ 
+         uint8_t terminator = 0x55;
+ 
 diff --git a/ps2xIOP/src/emulator/core/iop_sio2.cpp b/ps2xIOP/src/emulator/core/iop_sio2.cpp
 --- a/ps2xIOP/src/emulator/core/iop_sio2.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_sio2.cpp
@@ -17,7 +28,37 @@ diff --git a/ps2xIOP/src/emulator/core/iop_sio2.cpp b/ps2xIOP/src/emulator/core/
  
  #include <algorithm>
  #include <filesystem>
-@@ -401,13 +412,14 @@
+@@ -102,7 +113,11 @@ namespace ps2x::iop::detail
+         const size_t count = std::min(size, m_image.size() - start);
+         for (size_t i = 0; i < count; ++i)
+             m_image[start + i] &= source[i];
+-        flush(start, count);
++        if (m_file.is_open() && m_file.good() && count != 0u)
++        {
++            m_file.seekp(static_cast<std::streamoff>(start));
++            m_file.write(reinterpret_cast<const char *>(m_image.data() + start), static_cast<std::streamsize>(count));
++        }
+         m_transferAddress += size;
+     }
+ 
+@@ -115,9 +130,15 @@ namespace ps2x::iop::detail
+         flush(start, count);
+     }
+ 
++    void IopMemoryCard::sync()
++    {
++        if (m_file.is_open() && m_file.good())
++            m_file.flush();
++    }
++
+     void IopMemoryCard::flush(size_t offset, size_t size)
+     {
+-        if (!m_file.is_open() || size == 0u)
++        if (!m_file.is_open() || !m_file.good() || size == 0u)
+             return;
+         m_file.seekp(static_cast<std::streamoff>(offset));
+         m_file.write(reinterpret_cast<const char *>(m_image.data() + offset), static_cast<std::streamsize>(size));
+@@ -401,13 +422,14 @@ namespace ps2x::iop::detail
                  // Pressure bytes follow the wire order, which differs from the button bitmap.
                  // The host sample is binary, so pressed buttons report full pressure.
                  constexpr std::array<uint16_t, 12> masks{
@@ -34,6 +75,25 @@ diff --git a/ps2xIOP/src/emulator/core/iop_sio2.cpp b/ps2xIOP/src/emulator/core/
              }
              return state;
          };
+@@ -523,13 +545,18 @@ namespace ps2x::iop::detail
+         {
+         case 0x11: // probe
+         case 0x12:
++            finish(4);
++            break;
+         case 0x81: // read/write end
++            mc.sync();
+             finish(4);
+             break;
+         case 0x21: // set erase sector
+         case 0x22: // set write sector
+         case 0x23: // set read sector
+         {
++            if (command == 0x23)
++                mc.sync();
+             uint32_t page = 0;
+             for (int i = 0; i < 4; ++i)
+                 page |= static_cast<uint32_t>(pop()) << (8 * i);
 diff --git a/ps2xIOP/tests/iop_import_tests.cpp b/ps2xIOP/tests/iop_import_tests.cpp
 --- a/ps2xIOP/tests/iop_import_tests.cpp
 +++ b/ps2xIOP/tests/iop_import_tests.cpp
