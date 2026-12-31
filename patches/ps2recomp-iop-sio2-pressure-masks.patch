@@ -10,9 +10,16 @@ diff --git a/ps2xIOP/src/emulator/core/iop_sio2.h b/ps2xIOP/src/emulator/core/io
          uint8_t terminator = 0x55;
  
 diff --git a/ps2xIOP/src/emulator/core/iop_sio2.cpp b/ps2xIOP/src/emulator/core/iop_sio2.cpp
+index 6a512d2..7cbba68 100644
 --- a/ps2xIOP/src/emulator/core/iop_sio2.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_sio2.cpp
-@@ -1,4 +1,15 @@
+@@ -1,4 +1,21 @@
++#include <charconv>
++#include <sstream>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <cstdio>
  #include "iop_sio2.h"
 +#include <atomic>
 +
@@ -28,7 +35,19 @@ diff --git a/ps2xIOP/src/emulator/core/iop_sio2.cpp b/ps2xIOP/src/emulator/core/
  
  #include <algorithm>
  #include <filesystem>
-@@ -102,7 +113,11 @@ namespace ps2x::iop::detail
+@@ -60,6 +77,11 @@ namespace ps2x::iop::detail
+             if (!create)
+                 return false;
+         }
++        else if (std::filesystem::file_size(path, ec) > 0u && !ec)
++        {
++            std::error_code bakEc;
++            std::filesystem::copy_file(path, path + ".bak", std::filesystem::copy_options::overwrite_existing, bakEc);
++        }
+ 
+         m_file.open(path, std::ios::binary | std::ios::in | std::ios::out);
+         if (!m_file)
+@@ -102,7 +124,11 @@ namespace ps2x::iop::detail
          const size_t count = std::min(size, m_image.size() - start);
          for (size_t i = 0; i < count; ++i)
              m_image[start + i] &= source[i];
@@ -41,7 +60,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_sio2.cpp b/ps2xIOP/src/emulator/core/
          m_transferAddress += size;
      }
  
-@@ -115,9 +130,15 @@ namespace ps2x::iop::detail
+@@ -115,9 +141,15 @@ namespace ps2x::iop::detail
          flush(start, count);
      }
  
@@ -58,7 +77,142 @@ diff --git a/ps2xIOP/src/emulator/core/iop_sio2.cpp b/ps2xIOP/src/emulator/core/
              return;
          m_file.seekp(static_cast<std::streamoff>(offset));
          m_file.write(reinterpret_cast<const char *>(m_image.data() + offset), static_cast<std::streamsize>(size));
-@@ -401,13 +422,14 @@ namespace ps2x::iop::detail
+@@ -368,9 +400,118 @@ namespace ps2x::iop::detail
+         }
+     }
+ 
++    namespace
++    {
++        enum class DiaryPadMode { Off, Record, Replay };
++        using DiarySample = std::array<uint8_t, 6>;
++        constexpr DiarySample diaryNeutral{0xffu,0xffu,0x80u,0x80u,0x80u,0x80u};
++        struct DiaryEdge { uint64_t poll; DiarySample state; };
++        thread_local uint64_t diaryPoll = 0;
++        thread_local size_t diaryNext = 0;
++        thread_local DiarySample diaryCurrent = diaryNeutral;
++
++        DiaryPadMode diaryPadMode()
++        {
++            static const auto mode=[] {
++                const char* value=std::getenv("PS2X_DIARY_PAD_MODE");
++                if (value && std::strcmp(value,"record")==0)
++                    return DiaryPadMode::Record;
++                if (value && std::strcmp(value,"replay")==0)
++                    return DiaryPadMode::Replay;
++                return DiaryPadMode::Off;
++            }();
++            return mode;
++        }
++
++        void printDiaryEdge(const char* tag,uint64_t poll,const DiarySample& state)
++        {
++            std::fprintf(stderr,"[diary-pad-%s] poll=%llu bytes=%02x%02x%02x%02x%02x%02x\n",
++                         tag,static_cast<unsigned long long>(poll),unsigned(state[0]),unsigned(state[1]),
++                         unsigned(state[2]),unsigned(state[3]),unsigned(state[4]),unsigned(state[5]));
++        }
++
++        const std::vector<DiaryEdge>& diaryEdges()
++        {
++            static const auto edges=[] {
++                const char* path=std::getenv("PS2X_DIARY_PAD_SCHEDULE");
++                std::ifstream input(path ? path : "");
++                auto failed=[] {
++                    std::fprintf(stderr,"[diary-pad-invalid] bad or missing schedule\n");
++                    std::abort();
++                };
++                if (!input)
++                    failed();
++                std::vector<DiaryEdge> rows;
++                std::string line;
++                while (std::getline(input,line))
++                {
++                    std::istringstream fields(line);
++                    uint64_t poll=0;
++                    std::string payload, excess;
++                    if (!(fields>>poll>>payload) || fields>>excess || payload.size()!=12 ||
++                        rows.size()>=64 || poll==0 || poll>8000 ||
++                        (!rows.empty() && poll<=rows.back().poll))
++                        failed();
++                    DiarySample state{};
++                    for (size_t i=0; i<state.size(); ++i)
++                    {
++                        unsigned value=0;
++                        const char* begin=payload.data()+2*i;
++                        const auto parsed=std::from_chars(begin,begin+2,value,16);
++                        if (parsed.ec!=std::errc{} || parsed.ptr!=begin+2)
++                            failed();
++                        state[i]=static_cast<uint8_t>(value);
++                    }
++                    const auto lo=state[0], hi=state[1];
++                    if (!((lo==0xffu && hi==0xffu) || (lo==0xf7u && hi==0xffu) ||
++                          (lo==0xffu && hi==0xdfu) || (lo==0xbfu && hi==0xffu)))
++                        failed();
++                    rows.push_back({poll,state});
++                }
++                if (!input.eof() || rows.empty() || rows.front().poll!=1 ||
++                    rows.back().state[0]!=0xffu || rows.back().state[1]!=0xffu)
++                    failed();
++                return rows;
++            }();
++            return edges;
++        }
++
++        const DiarySample& diaryPadSample(uint8_t cmd, uint8_t id, const DiarySample& host)
++        {
++            const auto mode=diaryPadMode();
++            if (mode==DiaryPadMode::Off || cmd!=0x42u || id!=0x79u)
++                return host;
++            ++diaryPoll;
++            if (mode==DiaryPadMode::Record)
++            {
++                if (diaryPoll==1 || host!=diaryCurrent)
++                {
++                    diaryCurrent=host;
++                    printDiaryEdge("record",diaryPoll,host);
++                }
++                return host;
++            }
++            const auto& edges=diaryEdges();
++            if (diaryNext<edges.size() && diaryPoll==edges[diaryNext].poll)
++            {
++                diaryCurrent=edges[diaryNext++].state;
++                printDiaryEdge("replay",diaryPoll,diaryCurrent);
++            }
++            return diaryCurrent;
++        }
++    }
++
+     void IopDualShock2::reset() noexcept
+     {
+         *this = IopDualShock2{};
++        if (diaryPadMode()!=DiaryPadMode::Off)
++        {
++            if (diaryPoll)
++                std::fprintf(stderr,"[diary-pad-reset] previous=%llu\n",static_cast<unsigned long long>(diaryPoll));
++            diaryPoll=0;
++            diaryNext=0;
++            diaryCurrent=diaryNeutral;
++        }
+     }
+ 
+     uint8_t IopDualShock2::modeId() const noexcept
+@@ -383,13 +524,14 @@ namespace ps2x::iop::detail
+     }
+ 
+     void IopDualShock2::transfer(const std::deque<uint8_t> &command, std::deque<uint8_t> &reply,
+-                                 const std::array<uint8_t, 6> &sample)
++                                 const std::array<uint8_t, 6> &hostSample)
+     {
+         // Replies follow the DualShock 2 protocol: mode id, 0x5A, then command data. Buttons are active low.
+         const auto arg = [&command](size_t index) -> uint8_t
+         { return index < command.size() ? command[index] : 0u; };
+         const uint8_t cmd = arg(0);
+         const uint8_t id = modeId();
++        const auto& sample = diaryPadSample(cmd,id,hostSample);
+         std::vector<uint8_t> data;
+         const auto pollData = [this, &sample]()
+         {
+@@ -401,13 +543,14 @@ namespace ps2x::iop::detail
                  // Pressure bytes follow the wire order, which differs from the button bitmap.
                  // The host sample is binary, so pressed buttons report full pressure.
                  constexpr std::array<uint16_t, 12> masks{
@@ -75,7 +229,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_sio2.cpp b/ps2xIOP/src/emulator/core/
              }
              return state;
          };
-@@ -523,13 +545,18 @@ namespace ps2x::iop::detail
+@@ -523,13 +666,18 @@ namespace ps2x::iop::detail
          {
          case 0x11: // probe
          case 0x12:
