@@ -133,7 +133,7 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 | Toggle `WASD` auto-`Cross` | `F2` (starts ON) | — |
 | Toggle Mouse Cursor Lock | `F3` (auto-unlocks on `Esc` / `Alt+Tab`) | — |
 | Cycle GPU Fullscreen Upscaler | `F4` (`Sharp CAS` default -> `Crisp` -> `Smooth` -> `Subtle CRT`) | — |
-| Toggle Side Controls HUD | `F5` (docks in fullscreen pillarbox with vector keycaps & PS2 icons) | — |
+| Cycle Controls HUD | `F5` (`Auto` ON by default: full side HUD in fullscreen pillarbox, compact bar when windowed -> `Full` -> `Hidden`) | — |
 | Audio Mute / Volume | `F6` (Mute), `[` / `]` (Volume -/+10%) | — |
 | Toggle Mini Perf Badge | `F7` (`f/s` + audio drops) | — |
 | Fast-Forward / Turbo | `F8` (`1×` -> `2×` -> `4×` -> `Max`, auto-mutes audio while active) | — |
