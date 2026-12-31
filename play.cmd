@@ -43,5 +43,5 @@ if not defined PS2X_FAST_DMA_POOL set "PS2X_FAST_DMA_POOL=1"
 if not defined PS2X_FAST_GS_NOTIFY set "PS2X_FAST_GS_NOTIFY=1"
 if not defined PS2X_PACE_BOOT_SPU set "PS2X_PACE_BOOT_SPU=1"
 
-"%RUNNER%" SCPS_150.26 "%ISO%"
+"%RUNNER%" SCPS_150.26 "%ISO%" >nul
 exit /b %ERRORLEVEL%
