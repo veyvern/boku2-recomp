@@ -28,7 +28,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
  }
  
  void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
-@@ -1984,12 +1993,10 @@
+@@ -1984,16 +1993,17 @@
          {
              const GSVertex &v0 = batch.vertices[0];
              const GSVertex &v1 = batch.vertices[1];
@@ -38,14 +38,25 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
 -            int y0 = static_cast<int>(v0.y) - ofy;
 -            int x1 = static_cast<int>(v1.x) - ofx;
 -            int y1 = static_cast<int>(v1.y) - ofy;
+-            if (x0 > x1) std::swap(x0, x1);
+-            if (y0 > y1) std::swap(y0, y1);
+-            const int spanX = std::max(1, x1 - x0);
+-            const int spanY = std::max(1, y1 - y0);
 +            int x0 = gsSpriteAxisCeil(v0.x, ctx.xyoffset.ofx);
 +            int y0 = gsSpriteAxisCeil(v0.y, ctx.xyoffset.ofy);
 +            int x1 = gsSpriteAxisCeil(v1.x, ctx.xyoffset.ofx);
 +            int y1 = gsSpriteAxisCeil(v1.y, ctx.xyoffset.ofy);
-             if (x0 > x1) std::swap(x0, x1);
-             if (y0 > y1) std::swap(y0, y1);
-             const int spanX = std::max(1, x1 - x0);
-@@ -2024,6 +2031,7 @@
++            bool swappedX = false;
++            bool swappedY = false;
++            if (x0 > x1) { std::swap(x0, x1); swappedX = true; }
++            if (y0 > y1) { std::swap(y0, y1); swappedY = true; }
++            if (x1 <= x0 || y1 <= y0) return;
++            const int spanX = x1 - x0;
++            const int spanY = y1 - y0;
+             const int unclippedX1 = x0 + spanX - 1;
+             const int unclippedY1 = y0 + spanY - 1;
+             const bool visible = !(unclippedX1 < ctx.scissor.x0 || x0 > ctx.scissor.x1 ||
+@@ -2024,6 +2034,7 @@
                      bool oneToOneSelf = false;
                      bool snapshotSelf = false;
                      bool deferredSelf = false;
@@ -53,7 +64,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                      PageSpan actualTex{};
                      const uint32_t tbw = std::max<uint32_t>(ctx.tex0.tbw, 1u);
                      const uint32_t tpsm = ctx.tex0.psm;
-@@ -2040,10 +2048,10 @@
+@@ -2040,10 +2051,10 @@
                          float u0f, v0f, u1f, v1f;
                          if (state.prim.fst)
                          {
@@ -68,7 +79,35 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                          }
                          else
                          {
-@@ -2195,6 +2203,9 @@
+@@ -2054,6 +2065,9 @@
+                             u1f = (v1.s / q1) * static_cast<float>(texW);
+                             v1f = (v1.t / q1) * static_cast<float>(texH);
+                         }
++                        if (swappedX) std::swap(u0f, u1f);
++                        if (swappedY) std::swap(v0f, v1f);
++                        const float texCenterOff = state.prim.fst ? 0.0f : 0.5f;
+                         const float spriteW = std::max(1.0f, static_cast<float>(spanX));
+                         const float spriteH = std::max(1.0f, static_cast<float>(spanY));
+                         const uint64_t clamp = ctx.clamp;
+@@ -2084,7 +2098,7 @@
+                         bool colsSameOrAfter = true;
+                         for (int x = drawX0; x <= drawX1; ++x)
+                         {
+-                            const float tx = (static_cast<float>(x - x0) + 0.5f) / spriteW;
++                            const float tx = (static_cast<float>(x - x0) + texCenterOff) / spriteW;
+                             const TextureAxis ax = PrepareTextureAxis(axisCoord(u0f + (u1f - u0f) * tx, texW), texW, wrapU, minUc, maxUc, state.linearFilter);
+                             if (x == drawX0) firstU = ax.c0;
+                             if (x == drawX1) lastU = state.linearFilter ? ax.c1 : ax.c0;
+@@ -2109,7 +2123,7 @@
+                         bool rowsSameOrAfter = true;
+                         for (int y = drawY0; y <= drawY1; ++y)
+                         {
+-                            const float ty = (static_cast<float>(y - y0) + 0.5f) / spriteH;
++                            const float ty = (static_cast<float>(y - y0) + texCenterOff) / spriteH;
+                             const TextureAxis ay = PrepareTextureAxis(axisCoord(v0f + (v1f - v0f) * ty, texH), texH, wrapV, minVc, maxVc, state.linearFilter);
+                             if (y == drawY0) firstV = ay.c0;
+                             if (y == drawY1)
+@@ -2195,6 +2209,9 @@
                                       tpsm == GS_PSM_CT32 && (tbp0 % 32u) == 0u && !indexedTex && !state.texa.aem)
                              {
                                  deferredSelf = true;
@@ -78,7 +117,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                              }
                          }
                      }
-@@ -2322,6 +2333,70 @@
+@@ -2322,6 +2339,70 @@
                          {
                              ExpandClut(state, clutBuf.data());
                              clutPtr = clutBuf.data();
@@ -149,7 +188,16 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                          }
                          runDeferredRows(drawY0, drawY1 + 1, clutPtr);
                          return;
-@@ -5103,13 +5178,10 @@
+@@ -5010,7 +5091,7 @@
+     TextureAxis axis{};
+     if (!linear)
+     {
+-        axis.c0 = wrapTextureCoordinate(static_cast<int>(coordinate), size, mode, regionMin, regionMax);
++        axis.c0 = wrapTextureCoordinate(static_cast<int>(std::floor(coordinate)), size, mode, regionMin, regionMax);
+         return axis;
+     }
+     const float sample = coordinate - 0.5f;
+@@ -5103,24 +5184,31 @@
      const GSVertex &v1 = batch.vertices[1];
      const auto &ctx = state.context;
  
@@ -166,8 +214,31 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
 +    int y1 = gsSpriteAxisCeil(v1.y, ctx.xyoffset.ofy);
      u32 z1 = static_cast<u32>(v1.z);
  
++    bool swappedX = false;
++    bool swappedY = false;
      if (x0 > x1)
-@@ -5152,10 +5224,10 @@
++    {
+         std::swap(x0, x1);
++        swappedX = true;
++    }
+     if (y0 > y1)
++    {
+         std::swap(y0, y1);
++        swappedY = true;
++    }
++    if (x1 <= x0 || y1 <= y0)
++        return;
+ 
+     const int unclippedX0 = x0;
+     const int unclippedY0 = y0;
+-    const int spanX = std::max(1, x1 - x0);
+-    const int spanY = std::max(1, y1 - y0);
++    const int spanX = x1 - x0;
++    const int spanY = y1 - y0;
+     const int unclippedX1 = unclippedX0 + spanX - 1;
+     const int unclippedY1 = unclippedY0 + spanY - 1;
+ 
+@@ -5152,10 +5240,10 @@
          float u0f, v0f, u1f, v1f;
          if (state.prim.fst)
          {
@@ -182,7 +253,29 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
          }
          else
          {
-@@ -5208,7 +5280,7 @@
+@@ -5166,6 +5254,12 @@
+             u1f = (v1.s / q1) * static_cast<float>(texW);
+             v1f = (v1.t / q1) * static_cast<float>(texH);
+         }
++
++        if (swappedX)
++            std::swap(u0f, u1f);
++        if (swappedY)
++            std::swap(v0f, v1f);
++        const float texCenterOff = state.prim.fst ? 0.0f : 0.5f;
+ 
+         float spriteW = static_cast<float>(spanX);
+         float spriteH = static_cast<float>(spanY);
+@@ -5200,7 +5294,7 @@
+         columns.resize(static_cast<size_t>(drawX1 - drawX0 + 1));
+         for (int x = drawX0; x <= drawX1; ++x)
+         {
+-            float tx = (static_cast<float>(x - unclippedX0) + 0.5f) / spriteW;
++            float tx = (static_cast<float>(x - unclippedX0) + texCenterOff) / spriteW;
+             float texUf = u0f + (u1f - u0f) * tx;
+             columns[static_cast<size_t>(x - drawX0)] =
+                 PrepareTextureAxis(axisCoordinate(texUf, texW), texW, wrapU, minU, maxU, state.linearFilter);
+@@ -5208,7 +5302,7 @@
  
          const PixelPipeline pipe = MakePixelPipeline(state, raster);
          const TextureSampler sampler = MakeTextureSampler(state, *raster.cache, raster.clut);
@@ -191,7 +284,16 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
          {
              struct DeferredWrite
              {
-@@ -5289,6 +5361,8 @@
+@@ -5278,7 +5372,7 @@
+ 
+                 for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
+                 {
+-                    float ty = (static_cast<float>(y - unclippedY0) + 0.5f) / spriteH;
++                    float ty = (static_cast<float>(y - unclippedY0) + texCenterOff) / spriteH;
+                     float texVf = v0f + (v1f - v0f) * ty;
+                     const TextureAxis row = PrepareTextureAxis(axisCoordinate(texVf, texH), texH, wrapV, minV, maxV, state.linearFilter);
+                     const uint32_t r0PageRow = (static_cast<uint32_t>(row.c0) >> 5u) * tbw;
+@@ -5289,6 +5383,8 @@
                      const float fy = row.frac;
                      const uint32_t dstPageRow = (static_cast<uint32_t>(y) >> 5u) * fbwLocal;
                      const auto &dstTbl = GSMem::PageTableC32[0][static_cast<uint32_t>(y) & 31u];
@@ -200,7 +302,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
  
                      for (int x = drawX0; x <= drawX1; ++x)
                      {
-@@ -5299,7 +5373,7 @@
+@@ -5299,7 +5395,7 @@
                              const uint32_t u0 = static_cast<uint32_t>(col.c0);
                              const uint32_t p00 = ((baseTexPage + r0PageRow + (u0 >> 6u)) & 511u) << 13u;
                              switchFast(p00);
@@ -209,7 +311,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                          }
                          else
                          {
-@@ -5312,7 +5386,7 @@
+@@ -5312,7 +5408,7 @@
                              {
                                  const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
                                  switchFast(p00);
@@ -218,7 +320,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                                  std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
                                  std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
                                  std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
-@@ -5325,13 +5399,13 @@
+@@ -5325,13 +5421,13 @@
                                  const uint32_t p01 = ((baseTexPage + r1PageRow + uc0) & 511u) << 13u;
                                  const uint32_t p11 = ((baseTexPage + r1PageRow + uc1) & 511u) << 13u;
                                  switchFast(p00);
@@ -236,7 +338,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                              }
                              const float fx = col.frac;
                              if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
-@@ -5405,6 +5479,10 @@
+@@ -5405,6 +5501,10 @@
                          flushFast();
                      }
                  }
@@ -247,7 +349,16 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                  if (raster.stats)
                  {
                      const uint64_t box = static_cast<uint64_t>(raster.lastRow(drawY1) - raster.firstRow(drawY0) + 1) *
-@@ -5433,6 +5511,9 @@
+@@ -5425,7 +5525,7 @@
+                 const uint8_t depthBytes = (pipe.zpsm == GS_PSM_Z16 || pipe.zpsm == GS_PSM_Z16S) ? 2u : 4u;
+                 for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
+                 {
+-                    float ty = (static_cast<float>(y - unclippedY0) + 0.5f) / spriteH;
++                    float ty = (static_cast<float>(y - unclippedY0) + texCenterOff) / spriteH;
+                     float texVf = v0f + (v1f - v0f) * ty;
+                     const TextureAxis row = PrepareTextureAxis(axisCoordinate(texVf, texH), texH, wrapV, minV, maxV, state.linearFilter);
+                     const uint32_t r0PageRow = (static_cast<uint32_t>(row.c0) >> 5u) * tbw;
+@@ -5433,6 +5533,9 @@
                      const bool sameCT32RowPage = alignedCT32Tex && (!sampler.linear || (r0PageRow == r1PageRow));
                      const auto &c32Row0 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c0) & 31u];
                      const auto &c32Row1 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c1) & 31u];
@@ -257,7 +368,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                      const float fy = row.frac;
                      SpanPixels span;
  
-@@ -5462,7 +5543,7 @@
+@@ -5462,7 +5565,7 @@
                                      {
                                          const uint32_t p00 = ((baseTexPage + r0PageRow + ucFirst) & 511u) << 13u;
                                          switchPage(p00);
@@ -266,7 +377,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                                          span.count = run;
                                          for (int i = 0; i < run; ++i)
                                          {
-@@ -5624,7 +5705,7 @@
+@@ -5624,7 +5727,7 @@
                                  {
                                      const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
                                      switchPage(p00);
@@ -275,7 +386,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                                      std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
                                      std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
                                      std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
-@@ -5637,13 +5718,13 @@
+@@ -5637,13 +5740,13 @@
                                      const uint32_t p01 = ((baseTexPage + r1PageRow + uc0) & 511u) << 13u;
                                      const uint32_t p11 = ((baseTexPage + r1PageRow + uc1) & 511u) << 13u;
                                      switchPage(p00);
@@ -293,18 +404,27 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
                                  }
                                  const float fx = col.frac;
                                  if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
-@@ -5798,6 +5879,10 @@
-                     tl_spriteDeferredSelf.outCache->SetCopy(m_vram + activePage, activePage);
+@@ -5799,6 +5902,10 @@
                      flushDeferred();
                  }
-+            }
+             }
 +            else if (!deferred.empty())
 +            {
 +                flushDeferred();
-             }
++            }
              if (raster.stats)
              {
-@@ -6769,13 +6854,10 @@
+                 const uint64_t box = static_cast<uint64_t>(raster.lastRow(drawY1) - raster.firstRow(drawY0) + 1) *
+@@ -5812,7 +5919,7 @@
+         }
+         for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
+         {
+-            float ty = (static_cast<float>(y - unclippedY0) + 0.5f) / spriteH;
++            float ty = (static_cast<float>(y - unclippedY0) + texCenterOff) / spriteH;
+             float texVf = v0f + (v1f - v0f) * ty;
+             const TextureAxis row = PrepareTextureAxis(axisCoordinate(texVf, texH), texH, wrapV, minV, maxV, state.linearFilter);
+ 
+@@ -6769,13 +6876,10 @@
      const auto &ctx = state.context;
      const PixelPipeline pipe = MakePixelPipeline(state, raster);
  
@@ -322,7 +442,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/
  
      int dx = std::abs(x1 - x0);
      int dy = -std::abs(y1 - y0);
-@@ -7781,15 +7863,13 @@
+@@ -7781,15 +7885,13 @@
              }
              else
              {
