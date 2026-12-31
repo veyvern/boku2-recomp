@@ -81,7 +81,7 @@ Use the pinned PS2Recomp revision and apply the port patches in the documented o
 ### Build and launch
 
 1. Clone this repository and check out pinned PS2Recomp revision `a25c97a4284aab547cbf6f50758238c8cf4ac827`.
-2. Apply the baseline runtime/IOP patches, then apply the 27 opt-in performance and playability patches sequentially from [opt-in runtime performance patches](notes/native-startup.md#opt-in-runtime-performance-patches).
+2. Apply the baseline runtime/IOP patches, then apply the 28 opt-in performance and playability patches sequentially from [opt-in runtime performance patches](notes/native-startup.md#opt-in-runtime-performance-patches).
 3. Build Release x64 with Visual Studio / CMake (`ps2xRuntime`, `ps2xIOP`, and `ps2EntryRunner`).
 4. Place your own `SCPS_150.26` ELF and writable `mc0.ps2` (or `mc0/`/`mc1/` directories) beside the runner, pass the path to your own disc image (`my ps2 game.iso`), and launch with the verified opt-in environment flags:
 
@@ -109,7 +109,7 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 
 ### Controls (Keyboard, Mouse & Gamepad)
 
-`W` `A` `S` `D` automatically holds **Cross (`X`)** alongside D-Pad / Left Stick so Boku walks immediately without holding a second key. Press **`F1`** to toggle `WASD` auto-`Cross` on/off. In Title, In-Game, Inventory, and Diary Save/Load menus, use **Arrow keys** to move the cursor, **`E`** (or **Left Click**) to confirm/save, and **`Space`** (or **Right Click**) to go back/cancel.
+`W` `A` `S` `D` automatically holds **Cross (`X`)** alongside D-Pad / Left Stick so Boku walks immediately without holding a second key. Press **`F2`** to toggle `WASD` auto-`Cross` on/off. In Title, In-Game, Inventory, and Diary Save/Load menus, use **Arrow keys** to move the cursor, **`E`** (or **Left Click**) to confirm/save, and **`Space`** (or **Right Click**) to go back/cancel.
 
 | PS2 Control | Keyboard & Mouse | Classic Fallback |
 | --- | --- | --- |
@@ -125,7 +125,7 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 | L2 / R2 | `1` (`Left Ctrl`) / `3` (`Right Shift`) | — |
 | L3 / R3 | `G` (`Left Alt`) / `H` (`Right Ctrl`) | — |
 | Right Stick (Camera) | Mouse movement, `I` `J` `K` `L` | Gamepad Right Stick |
-| Toggle `WASD` auto-`Cross` | `F1` (starts ON) | — |
+| Toggle `WASD` auto-`Cross` | `F2` (starts ON) | — |
 | Exit Window | `Esc` | Window Close |
 
 <details>
