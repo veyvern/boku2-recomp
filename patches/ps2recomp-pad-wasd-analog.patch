@@ -1,17 +1,21 @@
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
-@@ -1,11 +1,21 @@
+@@ -1,11 +1,25 @@
  #include "runtime/ps2_pad.h"
  #include "ps2_host_backend.h"
 +#include <algorithm>
 +#include <cmath>
  #include <cstring>
++
++extern "C" void ps2xIopSetCrossPressure(uint8_t value) noexcept;
  
  namespace
  {
      constexpr uint8_t kPadAnalogMarker = 0x73;
      constexpr uint8_t kPadStickCenter = 0x80;
++    constexpr uint8_t kPadWalkPressure = 0x5Au;
++    constexpr uint8_t kPadRunPressure = 0xFFu;
 +    constexpr float kPadStickDeadzone = 0.15f;
 +    constexpr float kMouseStickDeadzone = 0.5f;
 +    constexpr float kMouseStickScale = 8.0f;
@@ -23,7 +27,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
  
      constexpr uint16_t PAD_LEFT = 0x0080u;
      constexpr uint16_t PAD_DOWN = 0x0040u;
-@@ -40,6 +50,8 @@
+@@ -40,6 +54,8 @@
      uint16_t btns = 0xFFFFu;
      constexpr int kGamepad = 0;
      const bool useGamepad = IsGamepadAvailable(kGamepad);
@@ -32,7 +36,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
      auto clearBit = [&btns](uint16_t mask)
      { btns &= ~mask; };
  
-@@ -82,41 +94,111 @@
+@@ -82,41 +98,117 @@
          float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
          float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
          float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
@@ -112,8 +116,14 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +        clearBit(PAD_LEFT);
 +    if (kbRight)
 +        clearBit(PAD_RIGHT);
-+    if ((s_wasdAutoCross && wasdUp) || IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_X) || IsMouseButtonDown(MOUSE_BUTTON_RIGHT))
++    const bool sprintCross =
++        IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_X) ||
++        IsMouseButtonDown(MOUSE_BUTTON_RIGHT) ||
++        (useGamepad && IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_DOWN));
++    const bool walkCross = s_wasdAutoCross && wasdUp && !sprintCross;
++    if (sprintCross || walkCross)
 +        clearBit(PAD_CROSS);
++    ps2xIopSetCrossPressure(walkCross ? kPadWalkPressure : kPadRunPressure);
 +    if (IsKeyDown(KEY_E) || IsKeyDown(KEY_C) || IsMouseButtonDown(MOUSE_BUTTON_LEFT))
 +        clearBit(PAD_CIRCLE);
 +    if (IsKeyDown(KEY_F) || IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0) || IsMouseButtonDown(MOUSE_BUTTON_MIDDLE))
