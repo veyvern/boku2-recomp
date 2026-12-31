@@ -1,26 +1,24 @@
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 #include <commdlg.h>
+#include <dwmapi.h>
+#include <objidl.h>
+#include <gdiplus.h>
 #include <shellapi.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <string>
 #include <vector>
 
+using namespace Gdiplus;
+
 namespace
 {
     constexpr int kWinW = 520;
     constexpr int kWinH = 380;
-    constexpr int kBtnChooseId = 101;
-    constexpr int kBtnCloseId = 102;
-    constexpr COLORREF kPaper = RGB(248, 245, 238);
-    constexpr COLORREF kCard = RGB(253, 251, 247);
-    constexpr COLORREF kInk = RGB(41, 38, 33);
-    constexpr COLORREF kMuted = RGB(102, 100, 95);
-    constexpr COLORREF kSea = RGB(46, 115, 153);
-    constexpr COLORREF kSage = RGB(88, 184, 124);
-    constexpr COLORREF kBorder = RGB(214, 206, 194);
 
     struct SetupState
     {
@@ -30,13 +28,12 @@ namespace
         int progressPct = 0;
         bool verified = false;
         bool succeeded = false;
-        HFONT fontTitle = nullptr;
-        HFONT fontHead = nullptr;
-        HFONT fontBody = nullptr;
-        HFONT fontSmall = nullptr;
-        HBRUSH brushPaper = nullptr;
-        HWND btnChoose = nullptr;
-        HWND btnClose = nullptr;
+        bool hoverChoose = false;
+        bool hoverClose = false;
+        bool dragHover = false;
+        bool trackingMouse = false;
+        RECT rcChoose{172, 214, 348, 252};
+        RECT rcClose{472, 15, 504, 47};
     };
 
     uint32_t readLe32(const uint8_t *p)
@@ -60,7 +57,16 @@ namespace
         return true;
     }
 
-    // Pure C++ ISO 9660 extractor: verifies SCPS_150.26 in root directory and extracts it.
+    void addRoundRect(GraphicsPath &path, float x, float y, float w, float h, float r)
+    {
+        const float d = r * 2.0f;
+        path.AddArc(x, y, d, d, 180.0f, 90.0f);
+        path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+        path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+        path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+        path.CloseFigure();
+    }
+
     bool extractBootElfFromIso(const std::wstring &isoPath, const std::wstring &outElfPath,
                                HWND hwnd, SetupState *st)
     {
@@ -131,7 +137,7 @@ namespace
         }
 
         st->verified = true;
-        st->statusText = L"Verified SCPS_150.26 \x00B7 Extracting boot executable...";
+        st->statusText = L"Verified SCPS_150.26 \x00B7 Preparing game...";
         st->progressPct = 20;
         InvalidateRect(hwnd, nullptr, FALSE);
         UpdateWindow(hwnd);
@@ -203,6 +209,222 @@ namespace
         }
     }
 
+    void paintSetupUi(HDC hdc, SetupState *st)
+    {
+        // Double-buffered crisp GDI+ render matching local/ui-study/Review/setup.png
+        HDC memDc = CreateCompatibleDC(hdc);
+        HBITMAP memBmp = CreateCompatibleBitmap(hdc, kWinW, kWinH);
+        HGDIOBJ oldBmp = SelectObject(memDc, memBmp);
+
+        Graphics g(memDc);
+        g.SetSmoothingMode(SmoothingModeHighQuality);
+        g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+
+        const Color cPaper(255, 248, 245, 238);
+        const Color cBorder(38, 71, 54, 32);
+        const Color cInk(255, 41, 38, 33);
+        const Color cMuted(255, 102, 100, 95);
+        const Color cSea(255, 46, 115, 153);
+        const Color cSeaHov(255, 37, 96, 129);
+        const Color cSun(255, 216, 155, 52);
+        const Color cSage(255, 88, 184, 124);
+
+        g.Clear(cPaper);
+
+        // Outer hairline border
+        {
+            GraphicsPath borderPath;
+            addRoundRect(borderPath, 0.5f, 0.5f, kWinW - 1.0f, kWinH - 1.0f, 12.0f);
+            Pen p(cBorder, 1.0f);
+            g.DrawPath(&p, &borderPath);
+        }
+
+        // 1. Header: 32x32 coastal squircle emblem (exact match to Setup.xaml)
+        {
+            GraphicsPath clipPath;
+            addRoundRect(clipPath, 23.0f, 15.0f, 32.0f, 32.0f, 9.0f);
+            GraphicsState gs = g.Save();
+            g.SetClip(&clipPath);
+            SolidBrush sky(Color(255, 191, 221, 225));
+            g.FillRectangle(&sky, 23, 15, 32, 32);
+            SolidBrush sun(Color(255, 255, 183, 55));
+            g.FillEllipse(&sun, 38.0f, 19.0f, 11.0f, 11.0f);
+            SolidBrush hill(Color(255, 102, 143, 109));
+            PointF hillPts[4] = {{23.0f, 27.0f}, {33.0f, 28.0f}, {41.0f, 34.0f}, {23.0f, 34.0f}};
+            g.FillPolygon(&hill, hillPts, 4);
+            SolidBrush sea(cSea);
+            g.FillRectangle(&sea, 23.0f, 32.0f, 32.0f, 16.0f);
+            Pen wave(Color(255, 255, 252, 237), 1.4f);
+            g.DrawBezier(&wave, 23.0f, 36.0f, 31.0f, 38.0f, 43.0f, 34.0f, 55.0f, 35.0f);
+            g.DrawBezier(&wave, 27.0f, 41.0f, 35.0f, 42.5f, 44.0f, 39.5f, 55.0f, 40.0f);
+            Pen bird(Color(255, 255, 255, 236), 1.2f);
+            g.DrawLine(&bird, 26.0f, 23.0f, 30.0f, 24.5f);
+            g.DrawLine(&bird, 30.0f, 24.5f, 34.0f, 22.5f);
+            g.Restore(gs);
+        }
+
+        FontFamily ff(L"Segoe UI");
+        Font fTitle(&ff, 17.0f, FontStyleBold, UnitPixel);
+        Font fPill(&ff, 11.0f, FontStyleRegular, UnitPixel);
+        Font fHead(&ff, 20.0f, FontStyleBold, UnitPixel);
+        Font fBody(&ff, 13.0f, FontStyleRegular, UnitPixel);
+        Font fBtn(&ff, 14.0f, FontStyleBold, UnitPixel);
+        Font fSmall(&ff, 12.5f, FontStyleRegular, UnitPixel);
+
+        SolidBrush bInk(cInk);
+        SolidBrush bMuted(cMuted);
+        SolidBrush bWhite(Color(255, 255, 255, 255));
+        SolidBrush bSea(cSea);
+
+        // Title + measured "Native Windows x64" pill (zero overlap)
+        const std::wstring titleStr = L"Boku no Natsuyasumi 2";
+        RectF titleBox;
+        g.MeasureString(titleStr.c_str(), -1, &fTitle, PointF(67.0f, 19.0f), &titleBox);
+        g.DrawString(titleStr.c_str(), -1, &fTitle, PointF(67.0f, 19.0f), &bInk);
+
+        const float pillX = titleBox.X + titleBox.Width + 10.0f;
+        const float pillY = 21.0f;
+        const float pillW = 122.0f;
+        const float pillH = 20.0f;
+        {
+            GraphicsPath pp;
+            addRoundRect(pp, pillX, pillY, pillW, pillH, 10.0f);
+            SolidBrush pb(Color(20, 48, 39, 22));
+            g.FillPath(&pb, &pp);
+            StringFormat sf;
+            sf.SetAlignment(StringAlignmentCenter);
+            sf.SetLineAlignment(StringAlignmentCenter);
+            g.DrawString(L"Native Windows x64", -1, &fPill, RectF(pillX, pillY, pillW, pillH), &sf, &bMuted);
+        }
+
+        // Minimal ghost Close X button
+        {
+            if (st->hoverClose)
+            {
+                SolidBrush hb(Color(24, 48, 39, 22));
+                g.FillEllipse(&hb, static_cast<float>(st->rcClose.left), static_cast<float>(st->rcClose.top), 32.0f, 32.0f);
+            }
+            Pen xp(Color(255, 109, 104, 95), 1.6f);
+            xp.SetStartCap(LineCapRound);
+            xp.SetEndCap(LineCapRound);
+            const float cx = st->rcClose.left + 16.0f;
+            const float cy = st->rcClose.top + 16.0f;
+            g.DrawLine(&xp, cx - 5.5f, cy - 5.5f, cx + 5.5f, cy + 5.5f);
+            g.DrawLine(&xp, cx + 5.5f, cy - 5.5f, cx - 5.5f, cy + 5.5f);
+        }
+
+        // 2. Dashed Dropzone Card (x=23, y=63, w=474, h=216, r=12)
+        {
+            GraphicsPath dp;
+            addRoundRect(dp, 23.0f, 63.0f, 474.0f, 216.0f, 12.0f);
+            SolidBrush db(st->dragHover ? Color(235, 240, 248, 252) : Color(150, 255, 255, 255));
+            g.FillPath(&db, &dp);
+            Pen dpen(st->dragHover ? cSea : Color(145, 139, 166, 174), 1.2f);
+            REAL dash[2] = {5.0f, 4.0f};
+            dpen.SetDashPattern(dash, 2);
+            g.DrawPath(&dpen, &dp);
+        }
+
+        // Disc emblem (40x40 centered at x=260, y=104)
+        {
+            Pen pSea(cSea, 2.0f);
+            Pen pArc(cSea, 1.8f);
+            Pen pSun(cSun, 1.9f);
+            pArc.SetStartCap(LineCapRound);
+            pArc.SetEndCap(LineCapRound);
+            pSun.SetStartCap(LineCapRound);
+            pSun.SetEndCap(LineCapRound);
+            g.DrawEllipse(&pSea, 240.0f, 84.0f, 40.0f, 40.0f);
+            g.DrawEllipse(&pSea, 255.0f, 99.0f, 10.0f, 10.0f);
+            g.DrawArc(&pArc, 246.0f, 90.0f, 28.0f, 28.0f, 180.0f, 80.0f);
+            g.DrawArc(&pArc, 246.0f, 90.0f, 28.0f, 28.0f, 10.0f, 80.0f);
+            g.DrawArc(&pSun, 246.0f, 90.0f, 28.0f, 28.0f, 290.0f, 52.0f);
+        }
+
+        // Headline & subtext
+        StringFormat sfCenter;
+        sfCenter.SetAlignment(StringAlignmentCenter);
+        sfCenter.SetLineAlignment(StringAlignmentCenter);
+        g.DrawString(L"Select your PS2 disc image (.iso)", -1, &fHead, RectF(32.0f, 134.0f, 456.0f, 28.0f), &sfCenter, &bInk);
+        g.DrawString(L"Verifies SCPS_150.26 and extracts the boot executable\nautomatically. No BIOS required.", -1, &fBody,
+                     RectF(44.0f, 166.0f, 432.0f, 38.0f), &sfCenter, &bMuted);
+
+        // Ocean-blue pill button: "Choose ISO File"
+        {
+            const float bx = static_cast<float>(st->rcChoose.left);
+            const float by = static_cast<float>(st->rcChoose.top);
+            const float bw = static_cast<float>(st->rcChoose.right - st->rcChoose.left);
+            const float bh = static_cast<float>(st->rcChoose.bottom - st->rcChoose.top);
+            GraphicsPath bp;
+            addRoundRect(bp, bx, by, bw, bh, bh * 0.5f);
+            SolidBrush bb(st->hoverChoose ? cSeaHov : cSea);
+            g.FillPath(&bb, &bp);
+
+            // Clean white disc/folder ring icon inside button
+            Pen ip(Color(240, 255, 255, 255), 1.6f);
+            g.DrawEllipse(&ip, bx + 22.0f, by + 11.0f, 15.0f, 15.0f);
+            g.DrawString(L"Choose ISO File", -1, &fBtn, RectF(bx + 36.0f, by, bw - 44.0f, bh), &sfCenter, &bWhite);
+        }
+
+        // 3. Status / Progress Row (y=295..328)
+        if (st->progressPct > 0)
+        {
+            // Green sage check circle
+            SolidBrush sg(cSage);
+            g.FillEllipse(&sg, 23.0f, 297.0f, 15.0f, 15.0f);
+            Pen ck(Color(255, 255, 254, 246), 1.7f);
+            ck.SetStartCap(LineCapRound);
+            ck.SetEndCap(LineCapRound);
+            g.DrawLine(&ck, 27.0f, 304.5f, 29.5f, 307.0f);
+            g.DrawLine(&ck, 29.5f, 307.0f, 34.0f, 301.5f);
+
+            g.DrawString(st->statusText.c_str(), -1, &fSmall, PointF(44.0f, 296.0f), &bMuted);
+
+            const std::wstring pctStr = std::to_wstring(st->progressPct) + L"%";
+            StringFormat sfRight;
+            sfRight.SetAlignment(StringAlignmentFar);
+            Font fPct(&ff, 12.5f, FontStyleBold, UnitPixel);
+            g.DrawString(pctStr.c_str(), -1, &fPct, RectF(400.0f, 296.0f, 97.0f, 18.0f), &sfRight, &bSea);
+
+            // Sleek 4px rounded progress track & fill
+            GraphicsPath tp;
+            addRoundRect(tp, 23.0f, 320.0f, 474.0f, 4.0f, 2.0f);
+            SolidBrush tb(Color(28, 46, 115, 153));
+            g.FillPath(&tb, &tp);
+
+            const float fw = std::max(4.0f, (474.0f * static_cast<float>(st->progressPct)) / 100.0f);
+            GraphicsPath fp;
+            addRoundRect(fp, 23.0f, 320.0f, fw, 4.0f, 2.0f);
+            g.FillPath(&bSea, &fp);
+        }
+        else
+        {
+            g.DrawString(st->statusText.c_str(), -1, &fSmall, RectF(23.0f, 296.0f, 474.0f, 24.0f), &sfCenter, &bMuted);
+        }
+
+        // 4. Footer: padlock icon + privacy text
+        {
+            const float lx = 158.0f;
+            const float ly = 345.0f;
+            Pen lp(Color(255, 113, 107, 98), 1.2f);
+            g.DrawArc(&lp, lx + 2.5f, ly, 6.0f, 6.0f, 180.0f, 180.0f);
+            GraphicsPath lockBody;
+            addRoundRect(lockBody, lx + 1.0f, ly + 4.5f, 9.0f, 7.5f, 1.5f);
+            g.DrawPath(&lp, &lockBody);
+            g.DrawString(L"Your disc stays local on your PC.", -1, &fSmall, PointF(lx + 16.0f, ly - 1.5f), &bMuted);
+        }
+
+        BitBlt(hdc, 0, 0, kWinW, kWinH, memDc, 0, 0, SRCCOPY);
+        SelectObject(memDc, oldBmp);
+        DeleteObject(memBmp);
+        DeleteDC(memDc);
+    }
+
+    bool ptInRect(const RECT &r, int x, int y)
+    {
+        return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    }
+
     LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         SetupState *st = reinterpret_cast<SetupState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -214,38 +436,83 @@ namespace
             st = reinterpret_cast<SetupState *>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
             DragAcceptFiles(hwnd, TRUE);
-
-            st->fontTitle = CreateFontW(-17, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-            st->fontHead = CreateFontW(-20, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-            st->fontBody = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-            st->fontSmall = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-            st->brushPaper = CreateSolidBrush(kPaper);
-
-            st->btnChoose = CreateWindowExW(0, L"BUTTON", L"Choose ISO File",
-                                            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                            (kWinW - 176) / 2, 204, 176, 36, hwnd,
-                                            reinterpret_cast<HMENU>(kBtnChooseId), cs->hInstance, nullptr);
-            SendMessageW(st->btnChoose, WM_SETFONT, reinterpret_cast<WPARAM>(st->fontBody), TRUE);
-
-            st->btnClose = CreateWindowExW(0, L"BUTTON", L"\x00D7",
-                                           WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                           kWinW - 44, 14, 28, 28, hwnd,
-                                           reinterpret_cast<HMENU>(kBtnCloseId), cs->hInstance, nullptr);
-            SendMessageW(st->btnClose, WM_SETFONT, reinterpret_cast<WPARAM>(st->fontTitle), TRUE);
+            // Windows 11 native rounded corners + shadow; fallback rounded region for Win10
+            const DWORD pref = 2; // DWMWCP_ROUND
+            if (FAILED(DwmSetWindowAttribute(hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &pref, sizeof(pref))))
+            {
+                HRGN rgn = CreateRoundRectRgn(0, 0, kWinW + 1, kWinH + 1, 24, 24);
+                SetWindowRgn(hwnd, rgn, TRUE);
+            }
             return 0;
         }
         case WM_NCHITTEST:
         {
-            LRESULT hit = DefWindowProcW(hwnd, msg, wp, lp);
-            if (hit == HTCLIENT)
-            {
-                POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
-                ScreenToClient(hwnd, &pt);
-                if (pt.y < 52 && pt.x < kWinW - 50)
-                    return HTCAPTION;
-            }
-            return hit;
+            POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            ScreenToClient(hwnd, &pt);
+            if (st && !ptInRect(st->rcClose, pt.x, pt.y) && pt.y < 56)
+                return HTCAPTION;
+            return HTCLIENT;
         }
+        case WM_MOUSEMOVE:
+            if (st)
+            {
+                if (!st->trackingMouse)
+                {
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                    TrackMouseEvent(&tme);
+                    st->trackingMouse = true;
+                }
+                const int x = static_cast<short>(LOWORD(lp));
+                const int y = static_cast<short>(HIWORD(lp));
+                const bool hc = ptInRect(st->rcChoose, x, y);
+                const bool hx = ptInRect(st->rcClose, x, y);
+                if (hc != st->hoverChoose || hx != st->hoverClose)
+                {
+                    st->hoverChoose = hc;
+                    st->hoverClose = hx;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                SetCursor(LoadCursorW(nullptr, (hc || hx) ? IDC_HAND : IDC_ARROW));
+            }
+            return 0;
+        case WM_MOUSELEAVE:
+            if (st)
+            {
+                st->trackingMouse = false;
+                if (st->hoverChoose || st->hoverClose)
+                {
+                    st->hoverChoose = st->hoverClose = false;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (st)
+            {
+                const int x = static_cast<short>(LOWORD(lp));
+                const int y = static_cast<short>(HIWORD(lp));
+                if (ptInRect(st->rcClose, x, y))
+                {
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+                if (ptInRect(st->rcChoose, x, y))
+                {
+                    wchar_t fileBuf[MAX_PATH] = {};
+                    OPENFILENAMEW ofn{};
+                    ofn.lStructSize = sizeof(ofn);
+                    ofn.hwndOwner = hwnd;
+                    ofn.lpstrFilter = L"PS2 Disc Images (*.iso)\0*.iso\0All Files (*.*)\0*.*\0";
+                    ofn.lpstrFile = fileBuf;
+                    ofn.nMaxFile = MAX_PATH;
+                    ofn.lpstrTitle = L"Select Boku no Natsuyasumi 2 (SCPS_150.26) ISO";
+                    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+                    if (GetOpenFileNameW(&ofn))
+                        handleSelectedIso(hwnd, st, fileBuf);
+                    return 0;
+                }
+            }
+            return 0;
         case WM_DROPFILES:
         {
             wchar_t path[MAX_PATH] = {};
@@ -254,123 +521,24 @@ namespace
             DragFinish(reinterpret_cast<HDROP>(wp));
             return 0;
         }
-        case WM_COMMAND:
-            if (LOWORD(wp) == kBtnCloseId)
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE)
             {
                 DestroyWindow(hwnd);
                 return 0;
             }
-            if (LOWORD(wp) == kBtnChooseId && st)
-            {
-                wchar_t fileBuf[MAX_PATH] = {};
-                OPENFILENAMEW ofn{};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.hwndOwner = hwnd;
-                ofn.lpstrFilter = L"PS2 Disc Images (*.iso)\0*.iso\0All Files (*.*)\0*.*\0";
-                ofn.lpstrFile = fileBuf;
-                ofn.nMaxFile = MAX_PATH;
-                ofn.lpstrTitle = L"Select Boku no Natsuyasumi 2 (SCPS_150.26) ISO";
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-                if (GetOpenFileNameW(&ofn))
-                    handleSelectedIso(hwnd, st, fileBuf);
-                return 0;
-            }
             break;
+        case WM_ERASEBKGND:
+            return 1;
         case WM_PAINT:
         {
             PAINTSTRUCT ps{};
             HDC hdc = BeginPaint(hwnd, &ps);
-            RECT rc{};
-            GetClientRect(hwnd, &rc);
-            FillRect(hdc, &rc, st->brushPaper);
-
-            // Outer hairline border
-            HPEN penBorder = CreatePen(PS_SOLID, 1, kBorder);
-            HGDIOBJ oldPen = SelectObject(hdc, penBorder);
-            HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            Rectangle(hdc, 0, 0, rc.right, rc.bottom);
-
-            // Header title & pill
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, kInk);
-            SelectObject(hdc, st->fontTitle);
-            TextOutW(hdc, 24, 18, L"Boku no Natsuyasumi 2", 21);
-
-            HBRUSH pillBr = CreateSolidBrush(RGB(236, 231, 221));
-            SelectObject(hdc, pillBr);
-            SelectObject(hdc, GetStockObject(NULL_PEN));
-            RoundRect(hdc, 222, 18, 344, 40, 18, 18);
-            SelectObject(hdc, st->fontSmall);
-            SetTextColor(hdc, kMuted);
-            TextOutW(hdc, 233, 22, L"Native Windows x64", 18);
-            DeleteObject(pillBr);
-
-            // Dropzone card
-            HPEN penDash = CreatePen(PS_DASH, 1, RGB(154, 166, 174));
-            HBRUSH cardBr = CreateSolidBrush(kCard);
-            SelectObject(hdc, penDash);
-            SelectObject(hdc, cardBr);
-            RoundRect(hdc, 24, 62, kWinW - 24, 272, 16, 16);
-            DeleteObject(cardBr);
-            DeleteObject(penDash);
-
-            // Disc emblem
-            HPEN penSea = CreatePen(PS_SOLID, 2, kSea);
-            SelectObject(hdc, penSea);
-            SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            Ellipse(hdc, kWinW / 2 - 20, 82, kWinW / 2 + 20, 122);
-            Ellipse(hdc, kWinW / 2 - 5, 97, kWinW / 2 + 5, 107);
-            DeleteObject(penSea);
-
-            // Headline & helper copy
-            SelectObject(hdc, st->fontHead);
-            SetTextColor(hdc, kInk);
-            RECT rHead{36, 130, kWinW - 36, 160};
-            DrawTextW(hdc, L"Select your PS2 disc image (.iso)", -1, &rHead, DT_CENTER | DT_SINGLELINE);
-
-            SelectObject(hdc, st->fontBody);
-            SetTextColor(hdc, kMuted);
-            RECT rSub{48, 162, kWinW - 48, 198};
-            DrawTextW(hdc, L"Verifies SCPS_150.26 and extracts the boot executable\nautomatically. No BIOS required.", -1, &rSub, DT_CENTER);
-
-            // Status & progress bar
-            RECT rStat{28, 286, kWinW - 28, 308};
-            SetTextColor(hdc, st->verified ? kSage : kMuted);
-            DrawTextW(hdc, st->statusText.c_str(), -1, &rStat, st->progressPct > 0 ? DT_LEFT : DT_CENTER);
-
-            if (st->progressPct > 0)
-            {
-                HBRUSH trackBr = CreateSolidBrush(RGB(224, 232, 236));
-                HBRUSH fillBr = CreateSolidBrush(kSea);
-                RECT rTrack{28, 312, kWinW - 28, 317};
-                FillRect(hdc, &rTrack, trackBr);
-                RECT rFill{28, 312, 28 + ((kWinW - 56) * st->progressPct) / 100, 317};
-                FillRect(hdc, &rFill, fillBr);
-                DeleteObject(trackBr);
-                DeleteObject(fillBr);
-            }
-
-            // Footer privacy note
-            SelectObject(hdc, st->fontSmall);
-            SetTextColor(hdc, kMuted);
-            RECT rFoot{24, 340, kWinW - 24, 364};
-            DrawTextW(hdc, L"Your disc stays local on your PC.", -1, &rFoot, DT_CENTER | DT_SINGLELINE);
-
-            SelectObject(hdc, oldBrush);
-            SelectObject(hdc, oldPen);
-            DeleteObject(penBorder);
+            if (st) paintSetupUi(hdc, st);
             EndPaint(hwnd, &ps);
             return 0;
         }
         case WM_DESTROY:
-            if (st)
-            {
-                if (st->fontTitle) DeleteObject(st->fontTitle);
-                if (st->fontHead) DeleteObject(st->fontHead);
-                if (st->fontBody) DeleteObject(st->fontBody);
-                if (st->fontSmall) DeleteObject(st->fontSmall);
-                if (st->brushPaper) DeleteObject(st->brushPaper);
-            }
             PostQuitMessage(0);
             return 0;
         }
@@ -379,6 +547,10 @@ namespace
 
     bool runFirstRunSetupDialog(HINSTANCE hInst, const std::wstring &appDir, std::wstring &outIso)
     {
+        GdiplusStartupInput gdipIn;
+        ULONG_PTR gdipToken = 0;
+        GdiplusStartup(&gdipToken, &gdipIn, nullptr);
+
         SetupState st{};
         st.appDir = appDir;
 
@@ -393,24 +565,26 @@ namespace
 
         const int sx = (GetSystemMetrics(SM_CXSCREEN) - kWinW) / 2;
         const int sy = (GetSystemMetrics(SM_CYSCREEN) - kWinH) / 2;
-        HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Boku no Natsuyasumi 2 — Setup",
+        HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Boku no Natsuyasumi 2",
                                     WS_POPUP | WS_VISIBLE, sx, sy, kWinW, kWinH,
                                     nullptr, nullptr, hInst, &st);
-        if (!hwnd)
-            return false;
-
-        MSG msg{};
-        while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+        bool ok = false;
+        if (hwnd)
         {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            MSG msg{};
+            while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+            {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (st.succeeded)
+            {
+                outIso = st.selectedIso;
+                ok = true;
+            }
         }
-        if (st.succeeded)
-        {
-            outIso = st.selectedIso;
-            return true;
-        }
-        return false;
+        GdiplusShutdown(gdipToken);
+        return ok;
     }
 
     void setEnvIfUnset(const wchar_t *name, const wchar_t *val)
@@ -422,6 +596,8 @@ namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
 {
+    SetProcessDPIAware();
+
     wchar_t exePath[MAX_PATH] = {};
     DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
     if (len == 0 || len >= MAX_PATH)
