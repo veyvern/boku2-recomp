@@ -1,8 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
-index 8590f14..a1e8a7c 100644
+index 8590f14..77bdb32 100644
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
-@@ -1,11 +1,28 @@
+@@ -1,11 +1,39 @@
  #include "runtime/ps2_pad.h"
  #include "ps2_host_backend.h"
 +#include <algorithm>
@@ -10,6 +10,17 @@ index 8590f14..a1e8a7c 100644
  #include <cstring>
  
 +extern "C" void ps2xIopSetCrossPressure(uint8_t value) noexcept;
++
++#include <atomic>
++namespace
++{
++    std::atomic<bool> g_uiOverlayOpen{false};
++}
++
++extern "C" void ps2xSetUiOverlayOpen(bool open) noexcept
++{
++    g_uiOverlayOpen.store(open, std::memory_order_relaxed);
++}
 +
  namespace
  {
@@ -31,13 +42,13 @@ index 8590f14..a1e8a7c 100644
  
      constexpr uint16_t PAD_LEFT = 0x0080u;
      constexpr uint16_t PAD_DOWN = 0x0040u;
-@@ -37,9 +54,37 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+@@ -37,9 +65,37 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
      data[3] = 0xFF;
      data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
  
 +    static bool s_wasFocused = true;
 +    static bool s_ignoreMouseButtonsUntilRelease = false;
-+    if (!IsWindowFocused() || IsWindowMinimized())
++    if (!IsWindowFocused() || IsWindowMinimized() || g_uiOverlayOpen.load(std::memory_order_relaxed))
 +    {
 +        s_wasFocused = false;
 +        s_ignoreMouseButtonsUntilRelease = false;
@@ -69,7 +80,7 @@ index 8590f14..a1e8a7c 100644
      auto clearBit = [&btns](uint16_t mask)
      { btns &= ~mask; };
  
-@@ -82,41 +127,131 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+@@ -82,41 +138,131 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
          float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
          float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
          float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
