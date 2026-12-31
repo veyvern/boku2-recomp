@@ -1,9 +1,10 @@
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
-@@ -1,11 +1,13 @@
+@@ -1,11 +1,21 @@
  #include "runtime/ps2_pad.h"
  #include "ps2_host_backend.h"
++#include <algorithm>
 +#include <cmath>
  #include <cstring>
  
@@ -12,22 +13,31 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
      constexpr uint8_t kPadAnalogMarker = 0x73;
      constexpr uint8_t kPadStickCenter = 0x80;
 +    constexpr float kPadStickDeadzone = 0.15f;
++    constexpr float kMouseStickDeadzone = 0.5f;
++    constexpr float kMouseStickScale = 8.0f;
++
++    uint8_t clampStickByte(float value)
++    {
++        return static_cast<uint8_t>(std::clamp(std::lround(value), 0L, 255L));
++    }
  
      constexpr uint16_t PAD_LEFT = 0x0080u;
      constexpr uint16_t PAD_DOWN = 0x0040u;
-@@ -40,6 +42,7 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+@@ -40,6 +50,8 @@
      uint16_t btns = 0xFFFFu;
      constexpr int kGamepad = 0;
      const bool useGamepad = IsGamepadAvailable(kGamepad);
 +    bool gamepadLeftStickActive = false;
++    bool gamepadRightStickActive = false;
      auto clearBit = [&btns](uint16_t mask)
      { btns &= ~mask; };
  
-@@ -82,41 +85,58 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+@@ -82,41 +94,98 @@
          float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
          float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
          float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
 +        gamepadLeftStickActive = (std::fabs(lx) > kPadStickDeadzone) || (std::fabs(ly) > kPadStickDeadzone);
++        gamepadRightStickActive = (std::fabs(rx) > kPadStickDeadzone) || (std::fabs(ry) > kPadStickDeadzone);
          data[6] = static_cast<uint8_t>(128 + lx * 127);
          data[7] = static_cast<uint8_t>(128 + ly * 127);
          data[4] = static_cast<uint8_t>(128 + rx * 127);
@@ -35,10 +45,22 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
      }
 -    else
 +
++    // Native PC keyboard + mouse controls (merged with gamepad when idle):
++    // Move / D-Pad + Left Stick : WASD / Arrow keys
++    // Walk / Run / Cross (X)    : Space / Left Shift / Right Click / X
++    // Interact / Circle (O)     : E / Left Click / C
++    // Action / Square ([])      : F / Middle Click / Z / Numpad 0
++    // Menu / Triangle (/\)      : Tab / T / V / Numpad 1
++    // Start / Select            : Enter or P / M or Backspace
++    // L1 / R1                   : Q or Wheel Up / R or Wheel Down
++    // L2 / R2                   : 1 or Left Ctrl / 3 or Right Shift
++    // L3 / R3                   : G or Left Alt / H or Right Ctrl
++    // Right Stick (Camera)      : Mouse movement / I, J, K, L
 +    const bool kbUp = IsKeyDown(KEY_UP) || IsKeyDown(KEY_W);
 +    const bool kbDown = IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S);
 +    const bool kbLeft = IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A);
 +    const bool kbRight = IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D);
++    const float wheel = GetMouseWheelMove();
 +
 +    if (kbUp)
 +        clearBit(PAD_UP);
@@ -48,25 +70,29 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +        clearBit(PAD_LEFT);
 +    if (kbRight)
 +        clearBit(PAD_RIGHT);
-+    if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
++    if (IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_X) || IsMouseButtonDown(MOUSE_BUTTON_RIGHT))
 +        clearBit(PAD_CROSS);
-+    if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
++    if (IsKeyDown(KEY_E) || IsKeyDown(KEY_C) || IsMouseButtonDown(MOUSE_BUTTON_LEFT))
 +        clearBit(PAD_CIRCLE);
-+    if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
++    if (IsKeyDown(KEY_F) || IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0) || IsMouseButtonDown(MOUSE_BUTTON_MIDDLE))
 +        clearBit(PAD_SQUARE);
-+    if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
++    if (IsKeyDown(KEY_TAB) || IsKeyDown(KEY_T) || IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
 +        clearBit(PAD_TRIANGLE);
-+    if (IsKeyDown(KEY_Q))
++    if (IsKeyDown(KEY_Q) || wheel > 0.0f)
 +        clearBit(PAD_L1);
-+    if (IsKeyDown(KEY_E))
++    if (IsKeyDown(KEY_R) || wheel < 0.0f)
 +        clearBit(PAD_R1);
-+    if (IsKeyDown(KEY_LEFT_SHIFT))
++    if (IsKeyDown(KEY_ONE) || IsKeyDown(KEY_LEFT_CONTROL))
 +        clearBit(PAD_L2);
-+    if (IsKeyDown(KEY_RIGHT_SHIFT))
++    if (IsKeyDown(KEY_THREE) || IsKeyDown(KEY_RIGHT_SHIFT))
 +        clearBit(PAD_R2);
-+    if (IsKeyDown(KEY_ENTER))
++    if (IsKeyDown(KEY_G) || IsKeyDown(KEY_LEFT_ALT))
++        clearBit(PAD_L3);
++    if (IsKeyDown(KEY_H) || IsKeyDown(KEY_RIGHT_CONTROL))
++        clearBit(PAD_R3);
++    if (IsKeyDown(KEY_ENTER) || IsKeyDown(KEY_P))
 +        clearBit(PAD_START);
-+    if (IsKeyDown(KEY_TAB))
++    if (IsKeyDown(KEY_M) || IsKeyDown(KEY_BACKSPACE))
 +        clearBit(PAD_SELECT);
 +
 +    if (!gamepadLeftStickActive)
@@ -108,6 +134,29 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 +            data[7] = kbUp ? 0u : 255u;
 +        else if (kbUp && kbDown)
 +            data[7] = kPadStickCenter;
++    }
++
++    if (!gamepadRightStickActive)
++    {
++        const bool rUp = IsKeyDown(KEY_I);
++        const bool rDown = IsKeyDown(KEY_K);
++        const bool rLeft = IsKeyDown(KEY_J);
++        const bool rRight = IsKeyDown(KEY_L);
++        if (rLeft || rRight || rUp || rDown)
++        {
++            if (rLeft != rRight)
++                data[4] = rLeft ? 0u : 255u;
++            if (rUp != rDown)
++                data[5] = rUp ? 0u : 255u;
++        }
++        else if (IsCursorOnScreen())
++        {
++            const Vector2 delta = GetMouseDelta();
++            if (std::fabs(delta.x) > kMouseStickDeadzone)
++                data[4] = clampStickByte(128.0f + delta.x * kMouseStickScale);
++            if (std::fabs(delta.y) > kMouseStickDeadzone)
++                data[5] = clampStickByte(128.0f + delta.y * kMouseStickScale);
++        }
      }
  
      data[2] = static_cast<uint8_t>(btns & 0xFF);
