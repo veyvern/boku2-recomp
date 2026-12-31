@@ -109,11 +109,11 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 
 ### Controls (Keyboard, Mouse & Gamepad)
 
-`W` `A` `S` `D` automatically holds **Cross (`X`)** alongside D-Pad / Left Stick so Boku walks immediately without holding a second key. Press **`F2`** to toggle `WASD` auto-`Cross` on/off. In Title, In-Game, Inventory, and Diary Save/Load menus, use **Arrow keys** to move the cursor, **`E`** (or **Left Click**) to confirm/save, and **`Space`** (or **Right Click**) to go back/cancel.
+*Boku no Natsuyasumi 2* uses tank movement: **`W`** walks forward (auto-holds `Cross`), **`A` / `D`** turns left/right in place (hold **`W+A`** / **`W+D`** to curve while walking), and **`S`** turns around/backs up. Press **`F2`** to toggle `W` auto-`Cross` on/off. In Title, In-Game, Inventory, and Diary Save/Load menus, use **Arrow keys** to move the cursor, **`E`** (or **Left Click**) to confirm/save, and **`Space`** (or **Right Click**) to go back/cancel.
 
 | PS2 Control | Keyboard & Mouse | Classic Fallback |
 | --- | --- | --- |
-| Walk / Move (`WASD` + auto-`Cross`) | `W` `A` `S` `D` | `Space`/`Shift` + Arrows |
+| Walk Forward / Turn (`WASD` tank) | `W` (Forward + `Cross`), `A`/`D` (Turn), `S` (Back) | `Space`/`Shift` + Arrows |
 | Menu Navigation / Pure D-Pad | Arrow keys (`Up`/`Down`/`Left`/`Right`) | — |
 | Cross (`X`) — Walk / Run / Cancel | `Space`, `Left Shift`, Right Click | `X` |
 | Circle (`O`) — Interact / Confirm / Save | `E`, Left Click | `C` |
