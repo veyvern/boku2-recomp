@@ -109,20 +109,24 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 
 ### Controls (Keyboard, Mouse & Gamepad)
 
-In *Boku no Natsuyasumi 2*, character movement holds **Cross (`X`)** to walk/run forward while steering with **D-Pad / Left Stick** (`WASD`).
+`W` `A` `S` `D` automatically holds **Cross (`X`)** alongside D-Pad / Left Stick so Boku walks immediately without holding a second key. Press **`F1`** to toggle `WASD` auto-`Cross` on/off. In Title, In-Game, Inventory, and Diary Save/Load menus, use **Arrow keys** to move the cursor, **`E`** (or **Left Click**) to confirm/save, and **`Space`** (or **Right Click**) to go back/cancel.
 
 | PS2 Control | Keyboard & Mouse | Classic Fallback |
 | --- | --- | --- |
-| D-Pad / Left Stick (Steer & Menus) | `W` `A` `S` `D` | Arrow keys |
+| Walk / Move (`WASD` + auto-`Cross`) | `W` `A` `S` `D` | `Space`/`Shift` + Arrows |
+| Menu Navigation / Pure D-Pad | Arrow keys (`Up`/`Down`/`Left`/`Right`) | — |
 | Cross (`X`) — Walk / Run / Cancel | `Space`, `Left Shift`, Right Click | `X` |
-| Circle (`O`) — Interact / Confirm | `E`, Left Click | `C` |
-| Square (`[]`) — Net / Action | `F`, Middle Click | `Z`, `Numpad 0` |
-| Triangle (`/\`) — Inventory / Menu | `Tab`, `T` | `V`, `Numpad 1` |
-| Start / Select | `Enter` (`P`) / `M` (`Backspace`) | `Enter` |
-| L1 / R1 | `Q` (Wheel Up) / `R` (Wheel Down) | — |
+| Circle (`O`) — Interact / Confirm / Save | `E`, Left Click | `C` |
+| Square (`[]`) — Bug Net / Swim / Action | `F`, Middle Click | `Z`, `Numpad 0` |
+| Triangle (`/\`) — In-Game Menu / Inventory | `Tab`, `T` | `V`, `Numpad 1` |
+| Start — Title Start / Pause | `Enter`, `P` | `Enter` |
+| Select — Map / View | `M`, `Backspace` | — |
+| L1 / R1 | `Q` (Mouse Wheel Up) / `R` (Mouse Wheel Down) | — |
 | L2 / R2 | `1` (`Left Ctrl`) / `3` (`Right Shift`) | — |
 | L3 / R3 | `G` (`Left Alt`) / `H` (`Right Ctrl`) | — |
 | Right Stick (Camera) | Mouse movement, `I` `J` `K` `L` | Gamepad Right Stick |
+| Toggle `WASD` auto-`Cross` | `F1` (starts ON) | — |
+| Exit Window | `Esc` | Window Close |
 
 <details>
 <summary>Disc identity, function map, and reproduction checks</summary>
