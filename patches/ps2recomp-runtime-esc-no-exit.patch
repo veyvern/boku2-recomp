@@ -1,17 +1,24 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 6b767fa..1f1ea13 100644
+index 6b767fa..38b073c 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -382,6 +382,8 @@ namespace
+@@ -382,6 +382,15 @@ namespace
      }
  }
  
++#if defined(_WIN32)
++extern "C" {
++__declspec(dllimport) unsigned int __stdcall timeBeginPeriod(unsigned int uPeriod);
++__declspec(dllimport) unsigned int __stdcall timeEndPeriod(unsigned int uPeriod);
++}
++#endif
++
 +extern "C" void ps2xSetSpeedMultiplier(uint32_t mult) noexcept;
 +
  static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
-@@ -471,7 +473,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -471,7 +480,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                                                     &sourceFbp,
                                                     &usedPreferredDisplaySource))
      {
@@ -20,7 +27,74 @@ index 6b767fa..1f1ea13 100644
          UpdateTexture(tex, blank.data);
          UnloadImage(blank);
          outWidth = FB_WIDTH;
-@@ -896,6 +898,19 @@ bool PS2Runtime::initialize(const char *title)
+@@ -561,7 +570,12 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+     s_lastWidth = width;
+     s_lastHeight = height;
+ 
+-    std::fill(s_uploadBuffer.begin(), s_uploadBuffer.end(), 0u);
++    static uint32_t s_prevUploadW = 0u;
++    static uint32_t s_prevUploadH = 0u;
++    if (width < s_prevUploadW || height < s_prevUploadH || s_scratch.empty() || width == 0u || height == 0u)
++    {
++        std::fill(s_uploadBuffer.begin(), s_uploadBuffer.end(), 0u);
++    }
+     if (!s_scratch.empty() && width != 0u && height != 0u)
+     {
+         const uint32_t copyWidth = std::min<uint32_t>(width, FB_WIDTH);
+@@ -569,17 +583,33 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+         const size_t srcRowBytes = static_cast<size_t>(width) * 4u;
+         const size_t dstRowBytes = static_cast<size_t>(FB_WIDTH) * 4u;
+         const size_t copyRowBytes = static_cast<size_t>(copyWidth) * 4u;
+-        for (uint32_t y = 0; y < copyHeight; ++y)
++        if (copyWidth == FB_WIDTH && width == FB_WIDTH)
+         {
+-            const size_t srcOffset = static_cast<size_t>(y) * srcRowBytes;
+-            const size_t dstOffset = static_cast<size_t>(y) * dstRowBytes;
+-            if (srcOffset + copyRowBytes > s_scratch.size() ||
+-                dstOffset + copyRowBytes > s_uploadBuffer.size())
++            const size_t totalBytes = static_cast<size_t>(copyHeight) * dstRowBytes;
++            if (totalBytes <= s_scratch.size() && totalBytes <= s_uploadBuffer.size())
++                std::memcpy(s_uploadBuffer.data(), s_scratch.data(), totalBytes);
++        }
++        else
++        {
++            for (uint32_t y = 0; y < copyHeight; ++y)
+             {
+-                break;
++                const size_t srcOffset = static_cast<size_t>(y) * srcRowBytes;
++                const size_t dstOffset = static_cast<size_t>(y) * dstRowBytes;
++                if (srcOffset + copyRowBytes > s_scratch.size() ||
++                    dstOffset + copyRowBytes > s_uploadBuffer.size())
++                {
++                    break;
++                }
++                std::memcpy(s_uploadBuffer.data() + dstOffset, s_scratch.data() + srcOffset, copyRowBytes);
+             }
+-            std::memcpy(s_uploadBuffer.data() + dstOffset, s_scratch.data() + srcOffset, copyRowBytes);
+         }
++        s_prevUploadW = copyWidth;
++        s_prevUploadH = copyHeight;
++    }
++    else
++    {
++        s_prevUploadW = 0u;
++        s_prevUploadH = 0u;
+     }
+ 
+     UpdateTexture(tex, s_uploadBuffer.data());
+@@ -660,7 +690,10 @@ PS2Runtime::~PS2Runtime()
+ 
+         if (IsWindowReady())
+         {
+-            CloseWindow();
++        #if defined(_WIN32)
++    timeEndPeriod(1u);
++#endif
++    CloseWindow();
+         }
+ 
+         m_loadedModules.clear();
+@@ -896,6 +929,19 @@ bool PS2Runtime::initialize(const char *title)
  #else
          SetConfigFlags(FLAG_WINDOW_RESIZABLE);
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
@@ -40,7 +114,15 @@ index 6b767fa..1f1ea13 100644
          InitAudioDevice();
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
-@@ -2558,6 +2573,183 @@ void PS2Runtime::run()
+@@ -2553,11 +2599,191 @@ void PS2Runtime::run()
+     m_debugGp.store(static_cast<uint32_t>(_mm_extract_epi32(m_cpuContext.r[28], 0)), std::memory_order_relaxed);
+ 
+     RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
++#if defined(_WIN32)
++    timeBeginPeriod(1u);
++#endif
+ 
+     // A blank image to use as a framebuffer
      Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
      Texture2D frameTex = LoadTextureFromImage(blank);
      UnloadImage(blank);
@@ -224,7 +306,30 @@ index 6b767fa..1f1ea13 100644
  
      std::atomic<bool> gameThreadFinished{false};
  
-@@ -2649,13 +2841,354 @@ void PS2Runtime::run()
+@@ -2630,6 +2856,22 @@ void PS2Runtime::run()
+ 
+             }
+         });
++#if !defined(PLATFORM_VITA)
++        if (IsWindowMinimized())
++        {
++            PollInputEvents();
++            if (IsCursorHidden())
++                EnableCursor();
++            if (WindowShouldClose())
++            {
++                RUNTIME_LOG("[run] window close requested, breaking out of loop");
++                requestStop();
++                break;
++            }
++            std::this_thread::sleep_for(std::chrono::milliseconds(32));
++            continue;
++        }
++#endif
+         uint32_t presentWidth = FB_WIDTH;
+         uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
+         UploadFrame(frameTex, this, presentWidth, presentHeight);
+@@ -2649,13 +2891,354 @@ void PS2Runtime::run()
              (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};
@@ -580,7 +685,7 @@ index 6b767fa..1f1ea13 100644
          uint8_t pad[32];
          if (m_padBackend.readState(0, 0, pad, sizeof(pad)))
              m_iopSubsystem->setPadState({pad[2], pad[3], pad[4], pad[5], pad[6], pad[7]});
-@@ -2680,6 +3213,13 @@ void PS2Runtime::run()
+@@ -2680,6 +3263,16 @@ void PS2Runtime::run()
          m_debugUiInitialized = false;
      }
      UnloadTexture(frameTex);
@@ -590,6 +695,9 @@ index 6b767fa..1f1ea13 100644
 +        UnloadShader(upscaleShader);
 +    if (IsCursorHidden())
 +        EnableCursor();
++#endif
++#if defined(_WIN32)
++    timeEndPeriod(1u);
 +#endif
      CloseWindow();
  
