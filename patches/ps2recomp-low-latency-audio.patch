@@ -1,0 +1,43 @@
+diff --git a/ps2xRuntime/src/lib/ps2_audio_stream.cpp b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
+index 2457549..bd0031d 100644
+--- a/ps2xRuntime/src/lib/ps2_audio_stream.cpp
++++ b/ps2xRuntime/src/lib/ps2_audio_stream.cpp
+@@ -124,6 +124,12 @@ namespace
+     constexpr size_t kTargetLatencyFrames = kSpu2SampleRate / 10u;
+     constexpr size_t kMaxLatencyFrames = kSpu2SampleRate / 5u;
+ 
++    // Opt-in low-latency profile (PS2X_LOW_LATENCY_AUDIO=1): 30 ms prebuffer (1 WASAPI period),
++    // 50 ms target latency, and 100 ms max latency cap.
++    constexpr size_t kLowLatencyPrebufferFrames = 1440u;
++    constexpr size_t kLowLatencyTargetFrames = 2400u;
++    constexpr size_t kLowLatencyMaxFrames = 4800u;
++
+     // raylib audio callbacks carry no user pointer.
+     std::atomic<Spu2FrameRing *> g_activeRing{nullptr};
+ 
+@@ -182,7 +188,13 @@ uint64_t spu2AudioLatencyDroppedFrames()
+ 
+ struct Spu2AudioOutput::Impl
+ {
+-    Spu2FrameRing ring{kRingFrames, kPrebufferFrames, kMaxLatencyFrames, kTargetLatencyFrames};
++    bool lowLatency = envEnabled("PS2X_LOW_LATENCY_AUDIO");
++    size_t targetLatencyFrames = lowLatency ? kLowLatencyTargetFrames : kTargetLatencyFrames;
++    Spu2FrameRing ring{
++        kRingFrames,
++        lowLatency ? kLowLatencyPrebufferFrames : kPrebufferFrames,
++        lowLatency ? kLowLatencyMaxFrames : kMaxLatencyFrames,
++        targetLatencyFrames};
+     bool started = false;
+     bool unavailable = false;
+     bool paceBootSilence = envEnabled("PS2X_PACE_BOOT_SPU");
+@@ -317,8 +329,8 @@ void Spu2AudioOutput::submit(const int16_t *samples, size_t frames)
+         if (m_impl->paceBootSilence && !m_impl->audioActive)
+         {
+             const size_t queued = m_impl->ring.available();
+-            toPush = (queued < kTargetLatencyFrames)
+-                         ? std::min(frames, kTargetLatencyFrames - queued)
++            toPush = (queued < m_impl->targetLatencyFrames)
++                         ? std::min(frames, m_impl->targetLatencyFrames - queued)
+                          : 0u;
+         }
+         if (toPush > 0u)

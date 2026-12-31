@@ -1,0 +1,341 @@
+diff --git a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp
+--- a/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/runtime/gs/gs_cpu_backend.cpp
+@@ -332,8 +332,7 @@
+                 if (stop || !asyncEnabled)
+                     return false;
+                 const bool haveCap = hasCapture.load(std::memory_order_acquire);
+-                const bool behind = completed.load(std::memory_order_acquire) < submitted;
+-                if (haveCap && (behind || (requestVsync != 0u && capturedVsync.load(std::memory_order_acquire) == requestVsync)))
++                if (haveCap)
+                 {
+                     useCaptured = true;
+                     return false;
+@@ -1898,6 +1897,15 @@
+             return 0u;
+         }
+     }
++
++    // PS2 GS sprite rasterization uses full 12.4 fixed-point XYOFFSET subtraction and ceiling
++    // to integer pixel bounds [ceil(x0), ceil(x1)) x [ceil(y0), ceil(y1)) so adjacent tiled
++    // sprites with fractional edges (e.g. N - 1/16 or half-pixel XYOFFSET) leave zero seams.
++    inline int gsSpriteAxisCeil(float vCoord, uint16_t xyOffsetFixed)
++    {
++        const double rel = static_cast<double>(vCoord) - static_cast<double>(xyOffsetFixed) * 0.0625;
++        return static_cast<int>(std::ceil(rel));
++    }
+ }
+ 
+ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -1984,12 +1992,10 @@
+         {
+             const GSVertex &v0 = batch.vertices[0];
+             const GSVertex &v1 = batch.vertices[1];
+-            const int ofx = ctx.xyoffset.ofx >> 4;
+-            const int ofy = ctx.xyoffset.ofy >> 4;
+-            int x0 = static_cast<int>(v0.x) - ofx;
+-            int y0 = static_cast<int>(v0.y) - ofy;
+-            int x1 = static_cast<int>(v1.x) - ofx;
+-            int y1 = static_cast<int>(v1.y) - ofy;
++            int x0 = gsSpriteAxisCeil(v0.x, ctx.xyoffset.ofx);
++            int y0 = gsSpriteAxisCeil(v0.y, ctx.xyoffset.ofy);
++            int x1 = gsSpriteAxisCeil(v1.x, ctx.xyoffset.ofx);
++            int y1 = gsSpriteAxisCeil(v1.y, ctx.xyoffset.ofy);
+             if (x0 > x1) std::swap(x0, x1);
+             if (y0 > y1) std::swap(y0, y1);
+             const int spanX = std::max(1, x1 - x0);
+@@ -2024,6 +2030,7 @@
+                     bool oneToOneSelf = false;
+                     bool snapshotSelf = false;
+                     bool deferredSelf = false;
++                    bool deferredParallel = false;
+                     PageSpan actualTex{};
+                     const uint32_t tbw = std::max<uint32_t>(ctx.tex0.tbw, 1u);
+                     const uint32_t tpsm = ctx.tex0.psm;
+@@ -2040,10 +2047,10 @@
+                         float u0f, v0f, u1f, v1f;
+                         if (state.prim.fst)
+                         {
+-                            u0f = static_cast<float>(v0.u >> 4);
+-                            v0f = static_cast<float>(v0.v >> 4);
+-                            u1f = static_cast<float>(v1.u >> 4);
+-                            v1f = static_cast<float>(v1.v >> 4);
++                            u0f = static_cast<float>(v0.u) * 0.0625f;
++                            v0f = static_cast<float>(v0.v) * 0.0625f;
++                            u1f = static_cast<float>(v1.u) * 0.0625f;
++                            v1f = static_cast<float>(v1.v) * 0.0625f;
+                         }
+                         else
+                         {
+@@ -2195,6 +2202,9 @@
+                                      tpsm == GS_PSM_CT32 && (tbp0 % 32u) == 0u && !indexedTex && !state.texa.aem)
+                             {
+                                 deferredSelf = true;
++                                deferredParallel = parallelEligible && sameLayout && rowsSameOrAfter &&
++                                                   (!writesDepth || !spansOverlap(actualTex, actualDepth)) &&
++                                                   drawY1 > drawY0;
+                             }
+                         }
+                     }
+@@ -2322,6 +2332,70 @@
+                         {
+                             ExpandClut(state, clutBuf.data());
+                             clutPtr = clutBuf.data();
++                        }
++                        const bool simpleCT32Parallel =
++                            deferredParallel &&
++                            ctx.frame.psm == GS_PSM_CT32 && (fbpBlock % 32u) == 0u;
++                        if (simpleCT32Parallel)
++                        {
++                            uint32_t livePage = 0u;
++                            if (m_texturePageCache.LivePage(livePage))
++                            {
++                                const uint32_t page = livePage / GSMem::TexturePageCache::kPageSize;
++                                if (spanHasPage(actualFrame, page))
++                                    m_texturePageCache.Snapshot(m_vram);
++                            }
++                            if (!m_workers || m_workers->participants() != RasterParticipants())
++                                m_workers = std::make_unique<RasterWorkers>(RasterParticipants());
++                            const int parallelEndY = drawY1 - 1;
++                            std::vector<RowRange> ranges;
++                            for (int r0 = drawY0; r0 <= parallelEndY;)
++                            {
++                                const int nextPageRow = (r0 + 32) & ~31;
++                                const int r1 = std::min(parallelEndY + 1, nextPageRow);
++                                ranges.push_back({r0, r1});
++                                r0 = r1;
++                            }
++                            const uint32_t numBands = static_cast<uint32_t>(ranges.size());
++                            if (numBands > 1u)
++                            {
++                                if (m_bandCaches.size() < numBands)
++                                    m_bandCaches.resize(numBands);
++                                for (uint32_t i = 0u; i < numBands; ++i)
++                                    m_bandCaches[i].ResetForBand(false);
++                                std::vector<RasterStats> bandStats(gsStatsEnabled() ? numBands : 0u);
++
++                                thread_local std::vector<uint8_t> s_defVramSnapshot;
++                                if (s_defVramSnapshot.size() < GSMem::MEMORY_SIZE)
++                                    s_defVramSnapshot.resize(GSMem::MEMORY_SIZE);
++                                for (uint32_t i = 0u; i < actualTex.count; ++i)
++                                {
++                                    const uint32_t page = (actualTex.first + i) % GSMem::TexturePageCache::kPageCount;
++                                    const uint32_t off = page * GSMem::TexturePageCache::kPageSize;
++                                    std::memcpy(s_defVramSnapshot.data() + off, m_vram + off, GSMem::TexturePageCache::kPageSize);
++                                }
++                                const uint8_t *snapVram = s_defVramSnapshot.data();
++
++                                m_workers->runBands(numBands, [&](uint32_t idx)
++                                {
++                                    RasterContext rc{};
++                                    rc.rowBegin = ranges[idx].begin;
++                                    rc.rowEnd = ranges[idx].end;
++                                    rc.cache = &m_bandCaches[idx];
++                                    rc.clut = clutPtr;
++                                    rc.batched = true;
++                                    rc.stats = bandStats.empty() ? nullptr : &bandStats[idx];
++                                    tl_spriteTexVramOverride = snapVram;
++                                    tl_spriteDeferredSelf = {true, writesDepth, nullptr};
++                                    DrawSprite(batch, rc);
++                                    tl_spriteDeferredSelf = {};
++                                    tl_spriteTexVramOverride = nullptr;
++                                });
++                                for (const RasterStats &st : bandStats)
++                                    AddRasterStats(st);
++                                runDeferredRows(drawY1, drawY1 + 1, clutPtr);
++                                return;
++                            }
+                         }
+                         runDeferredRows(drawY0, drawY1 + 1, clutPtr);
+                         return;
+@@ -5103,13 +5177,10 @@
+     const GSVertex &v1 = batch.vertices[1];
+     const auto &ctx = state.context;
+ 
+-    int ofx = ctx.xyoffset.ofx >> 4;
+-    int ofy = ctx.xyoffset.ofy >> 4;
+-
+-    int x0 = static_cast<int>(v0.x) - ofx;
+-    int y0 = static_cast<int>(v0.y) - ofy;
+-    int x1 = static_cast<int>(v1.x) - ofx;
+-    int y1 = static_cast<int>(v1.y) - ofy;
++    int x0 = gsSpriteAxisCeil(v0.x, ctx.xyoffset.ofx);
++    int y0 = gsSpriteAxisCeil(v0.y, ctx.xyoffset.ofy);
++    int x1 = gsSpriteAxisCeil(v1.x, ctx.xyoffset.ofx);
++    int y1 = gsSpriteAxisCeil(v1.y, ctx.xyoffset.ofy);
+     u32 z1 = static_cast<u32>(v1.z);
+ 
+     if (x0 > x1)
+@@ -5152,10 +5223,10 @@
+         float u0f, v0f, u1f, v1f;
+         if (state.prim.fst)
+         {
+-            u0f = static_cast<float>(v0.u >> 4);
+-            v0f = static_cast<float>(v0.v >> 4);
+-            u1f = static_cast<float>(v1.u >> 4);
+-            v1f = static_cast<float>(v1.v >> 4);
++            u0f = static_cast<float>(v0.u) * 0.0625f;
++            v0f = static_cast<float>(v0.v) * 0.0625f;
++            u1f = static_cast<float>(v1.u) * 0.0625f;
++            v1f = static_cast<float>(v1.v) * 0.0625f;
+         }
+         else
+         {
+@@ -5208,7 +5279,7 @@
+ 
+         const PixelPipeline pipe = MakePixelPipeline(state, raster);
+         const TextureSampler sampler = MakeTextureSampler(state, *raster.cache, raster.clut);
+-        if (!raster.batched && tl_spriteDeferredSelf.active)
++        if (tl_spriteDeferredSelf.active)
+         {
+             struct DeferredWrite
+             {
+@@ -5289,6 +5360,8 @@
+                     const float fy = row.frac;
+                     const uint32_t dstPageRow = (static_cast<uint32_t>(y) >> 5u) * fbwLocal;
+                     const auto &dstTbl = GSMem::PageTableC32[0][static_cast<uint32_t>(y) & 31u];
++                    const uint8_t *r0Vram = (tl_spriteTexVramOverride && r0PageRow != dstPageRow) ? tl_spriteTexVramOverride : m_vram;
++                    const uint8_t *r1Vram = (tl_spriteTexVramOverride && r1PageRow != dstPageRow) ? tl_spriteTexVramOverride : m_vram;
+ 
+                     for (int x = drawX0; x <= drawX1; ++x)
+                     {
+@@ -5299,7 +5372,7 @@
+                             const uint32_t u0 = static_cast<uint32_t>(col.c0);
+                             const uint32_t p00 = ((baseTexPage + r0PageRow + (u0 >> 6u)) & 511u) << 13u;
+                             switchFast(p00);
+-                            std::memcpy(&texel, m_vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
++                            std::memcpy(&texel, r0Vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
+                         }
+                         else
+                         {
+@@ -5312,7 +5385,7 @@
+                             {
+                                 const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
+                                 switchFast(p00);
+-                                const uint8_t *pagePtr = m_vram + p00;
++                                const uint8_t *pagePtr = r0Vram + p00;
+                                 std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
+                                 std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
+                                 std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
+@@ -5325,13 +5398,13 @@
+                                 const uint32_t p01 = ((baseTexPage + r1PageRow + uc0) & 511u) << 13u;
+                                 const uint32_t p11 = ((baseTexPage + r1PageRow + uc1) & 511u) << 13u;
+                                 switchFast(p00);
+-                                std::memcpy(&c00, m_vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
++                                std::memcpy(&c00, r0Vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
+                                 switchFast(p10);
+-                                std::memcpy(&c10, m_vram + p10 + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
++                                std::memcpy(&c10, r0Vram + p10 + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
+                                 switchFast(p01);
+-                                std::memcpy(&c01, m_vram + p01 + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
++                                std::memcpy(&c01, r1Vram + p01 + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
+                                 switchFast(p11);
+-                                std::memcpy(&c11, m_vram + p11 + (static_cast<uint32_t>(c32Row1[u1 & 63u]) << 2u), 4u);
++                                std::memcpy(&c11, r1Vram + p11 + (static_cast<uint32_t>(c32Row1[u1 & 63u]) << 2u), 4u);
+                             }
+                             const float fx = col.frac;
+                             if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
+@@ -5405,6 +5478,10 @@
+                         flushFast();
+                     }
+                 }
++                else if (defCount != 0u)
++                {
++                    flushFast();
++                }
+                 if (raster.stats)
+                 {
+                     const uint64_t box = static_cast<uint64_t>(raster.lastRow(drawY1) - raster.firstRow(drawY0) + 1) *
+@@ -5433,6 +5510,9 @@
+                     const bool sameCT32RowPage = alignedCT32Tex && (!sampler.linear || (r0PageRow == r1PageRow));
+                     const auto &c32Row0 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c0) & 31u];
+                     const auto &c32Row1 = GSMem::PageTableC32[0][static_cast<uint32_t>(row.c1) & 31u];
++                    const uint32_t dstPageRow = (static_cast<uint32_t>(y) >> 5u) * fbwLocal;
++                    const uint8_t *r0Vram = (tl_spriteTexVramOverride && r0PageRow != dstPageRow) ? tl_spriteTexVramOverride : m_vram;
++                    const uint8_t *r1Vram = (tl_spriteTexVramOverride && r1PageRow != dstPageRow) ? tl_spriteTexVramOverride : m_vram;
+                     const float fy = row.frac;
+                     SpanPixels span;
+ 
+@@ -5462,7 +5542,7 @@
+                                     {
+                                         const uint32_t p00 = ((baseTexPage + r0PageRow + ucFirst) & 511u) << 13u;
+                                         switchPage(p00);
+-                                        const uint8_t *pagePtr = m_vram + p00;
++                                        const uint8_t *pagePtr = r0Vram + p00;
+                                         span.count = run;
+                                         for (int i = 0; i < run; ++i)
+                                         {
+@@ -5624,7 +5704,7 @@
+                                 {
+                                     const uint32_t p00 = ((baseTexPage + r0PageRow + uc0) & 511u) << 13u;
+                                     switchPage(p00);
+-                                    const uint8_t *pagePtr = m_vram + p00;
++                                    const uint8_t *pagePtr = r0Vram + p00;
+                                     std::memcpy(&c00, pagePtr + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
+                                     std::memcpy(&c10, pagePtr + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
+                                     std::memcpy(&c01, pagePtr + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
+@@ -5637,13 +5717,13 @@
+                                     const uint32_t p01 = ((baseTexPage + r1PageRow + uc0) & 511u) << 13u;
+                                     const uint32_t p11 = ((baseTexPage + r1PageRow + uc1) & 511u) << 13u;
+                                     switchPage(p00);
+-                                    std::memcpy(&c00, m_vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
++                                    std::memcpy(&c00, r0Vram + p00 + (static_cast<uint32_t>(c32Row0[u0 & 63u]) << 2u), 4u);
+                                     switchPage(p10);
+-                                    std::memcpy(&c10, m_vram + p10 + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
++                                    std::memcpy(&c10, r0Vram + p10 + (static_cast<uint32_t>(c32Row0[u1 & 63u]) << 2u), 4u);
+                                     switchPage(p01);
+-                                    std::memcpy(&c01, m_vram + p01 + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
++                                    std::memcpy(&c01, r1Vram + p01 + (static_cast<uint32_t>(c32Row1[u0 & 63u]) << 2u), 4u);
+                                     switchPage(p11);
+-                                    std::memcpy(&c11, m_vram + p11 + (static_cast<uint32_t>(c32Row1[u1 & 63u]) << 2u), 4u);
++                                    std::memcpy(&c11, r1Vram + p11 + (static_cast<uint32_t>(c32Row1[u1 & 63u]) << 2u), 4u);
+                                 }
+                                 const float fx = col.frac;
+                                 if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
+@@ -5798,6 +5878,10 @@
+                     tl_spriteDeferredSelf.outCache->SetCopy(m_vram + activePage, activePage);
+                     flushDeferred();
+                 }
++            }
++            else if (!deferred.empty())
++            {
++                flushDeferred();
+             }
+             if (raster.stats)
+             {
+@@ -6769,13 +6853,10 @@
+     const auto &ctx = state.context;
+     const PixelPipeline pipe = MakePixelPipeline(state, raster);
+ 
+-    int ofx = ctx.xyoffset.ofx >> 4;
+-    int ofy = ctx.xyoffset.ofy >> 4;
+-
+-    int x0 = static_cast<int>(v0.x) - ofx;
+-    int y0 = static_cast<int>(v0.y) - ofy;
+-    int x1 = static_cast<int>(v1.x) - ofx;
+-    int y1 = static_cast<int>(v1.y) - ofy;
++    int x0 = gsSpriteAxisCeil(v0.x, ctx.xyoffset.ofx);
++    int y0 = gsSpriteAxisCeil(v0.y, ctx.xyoffset.ofy);
++    int x1 = gsSpriteAxisCeil(v1.x, ctx.xyoffset.ofx);
++    int y1 = gsSpriteAxisCeil(v1.y, ctx.xyoffset.ofy);
+ 
+     int dx = std::abs(x1 - x0);
+     int dy = -std::abs(y1 - y0);
+@@ -7781,15 +7862,13 @@
+             }
+             else
+             {
+-                bool behind = false;
++                captured = copyCapturedFrame(false);
+                 bool stopping = false;
++                if (!captured)
+                 {
+                     std::lock_guard<std::mutex> lock(m_queueMutex);
+                     stopping = m_queueStop;
+-                    behind = m_queueCompleted < m_queueSubmitted;
+                 }
+-                if (behind || stopping)
+-                    captured = copyCapturedFrame(false);
+                 if (!captured && !stopping)
+                 {
+                     uint64_t target = 0u;

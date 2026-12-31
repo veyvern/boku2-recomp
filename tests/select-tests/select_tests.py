@@ -494,7 +494,9 @@ RULES = [
         "patterns": [
             r"(^|/)ps2_audio_stream\.(h|hpp|cpp)$",
             r"^patches/ps2recomp-boot-audio-drops\.patch$",
+            r"^patches/ps2recomp-low-latency-audio\.patch$",
             r"^local/testing-accel/boot-audio-fix/",
+            r"^local/testing-accel/audio-low-latency/",
         ],
         "tests": ["boot_audio_drops", "iop_ctest"],
         "rationale": "SPU2 audio stream or boot drop accounting change: run boot audio ring tests and Release IOP CTest suites.",
