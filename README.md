@@ -83,7 +83,7 @@ Use the pinned PS2Recomp revision and apply the port patches in the documented o
 1. Clone this repository and check out pinned PS2Recomp revision `a25c97a4284aab547cbf6f50758238c8cf4ac827`.
 2. Apply the baseline runtime/IOP patches, then apply the 31 opt-in performance and playability patches sequentially from [opt-in runtime performance patches](notes/native-startup.md#opt-in-runtime-performance-patches).
 3. Build Release x64 with Visual Studio / CMake (`ps2xRuntime`, `ps2xIOP`, and `ps2EntryRunner`).
-4. Place your own `SCPS_150.26` ELF and writable `mc0.ps2` (or `mc0/`/`mc1/` directories) beside the runner, pass the path to your own disc image (`my ps2 game.iso`), and launch with the verified opt-in environment flags:
+4. Place your own `SCPS_150.26` ELF and writable `mc0.ps2` beside the runner and double-click **`play.cmd`** (or drag your `.iso` onto `play.cmd`), which sets all verified 60 f/s flags automatically. To launch manually:
 
 ```cmd
 set PS2X_GS_ASYNC=1
@@ -128,7 +128,11 @@ ps2EntryRunner.exe SCPS_150.26 "..\my ps2 game.iso"
 | Toggle `WASD` auto-`Cross` | `F2` (starts ON) | — |
 | Toggle Mouse Cursor Lock | `F3` (auto-unlocks on `Esc` / `Alt+Tab`) | — |
 | Toggle Crisp / Smooth Scaling | `F4` (`POINT` / `BILINEAR`; starts at 2× `1280×896` if monitor fits) | — |
+| Toggle Side Controls HUD | `F5` (docks in fullscreen pillarbox with vector keycaps & PS2 icons) | — |
+| Audio Mute / Volume | `F6` (Mute), `[` / `]` (Volume -/+10%) | — |
+| Toggle Mini Perf Badge | `F7` (`f/s` + audio drops) | — |
 | Borderless Fullscreen | `F11`, `Alt+Enter` | — |
+| Clean Framebuffer Screenshot | `F12` (saves `screenshots/capture_*.png` without HUD) | — |
 | Exit Window | `Alt+F4` / Window `X` | Window Close |
 
 <details>
