@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 6b767fa..fdc2abe 100644
+index 6b767fa..37e0347 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -382,6 +382,16 @@ namespace
@@ -95,9 +95,12 @@ index 6b767fa..fdc2abe 100644
          }
  
          m_loadedModules.clear();
-@@ -896,6 +930,19 @@ bool PS2Runtime::initialize(const char *title)
+@@ -894,8 +928,21 @@ bool PS2Runtime::initialize(const char *title)
+ #if defined(PLATFORM_VITA)
+         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
  #else
-         SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+-        SetConfigFlags(FLAG_WINDOW_RESIZABLE);
++        SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
 +        SetExitKey(KEY_NULL);
 +        {
@@ -115,7 +118,7 @@ index 6b767fa..fdc2abe 100644
          InitAudioDevice();
          m_audioBackend.setAudioReady(IsAudioDeviceReady());
  #endif
-@@ -2553,11 +2600,240 @@ void PS2Runtime::run()
+@@ -2553,11 +2600,241 @@ void PS2Runtime::run()
      m_debugGp.store(static_cast<uint32_t>(_mm_extract_epi32(m_cpuContext.r[28], 0)), std::memory_order_relaxed);
  
      RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
@@ -301,10 +304,11 @@ index 6b767fa..fdc2abe 100644
 +            std::error_code fEc;
 +            if (std::filesystem::exists(fp, fEc))
 +            {
-+                Font loaded = LoadFontEx(fp, 28, nullptr, 0);
++                Font loaded = LoadFontEx(fp, 16, nullptr, 0);
 +                if (loaded.texture.id > 0)
 +                {
-+                    SetTextureFilter(loaded.texture, TEXTURE_FILTER_BILINEAR);
++                    GenTextureMipmaps(&loaded.texture);
++                    SetTextureFilter(loaded.texture, TEXTURE_FILTER_TRILINEAR);
 +                    uiFont = loaded;
 +                    uiFontLoaded = true;
 +                    break;
@@ -356,7 +360,7 @@ index 6b767fa..fdc2abe 100644
  
      std::atomic<bool> gameThreadFinished{false};
  
-@@ -2630,6 +2906,22 @@ void PS2Runtime::run()
+@@ -2630,6 +2907,22 @@ void PS2Runtime::run()
  
              }
          });
@@ -379,7 +383,7 @@ index 6b767fa..fdc2abe 100644
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
          UploadFrame(frameTex, this, presentWidth, presentHeight);
-@@ -2649,13 +2941,457 @@ void PS2Runtime::run()
+@@ -2649,13 +2942,464 @@ void PS2Runtime::run()
              (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};
@@ -416,9 +420,9 @@ index 6b767fa..fdc2abe 100644
 +                perfAudioDrops = spu2AudioUnderruns() + spu2AudioLatencyDroppedFrames();
 +            }
 +
-+            // Design tokens matching local/ui-study (warm smoked glass, sea blue, sage, cream ink)
-+            constexpr Color kSmoke{20, 18, 16, 224};
-+            constexpr Color kLine{255, 245, 230, 36};
++            // Design tokens matching local/ui-study/Review/{coast,controls,room}.png
++            constexpr Color kSmoke{32, 30, 27, 232};
++            constexpr Color kLine{255, 245, 230, 42};
 +            constexpr Color kInk{245, 240, 230, 255};
 +            constexpr Color kDim{194, 184, 170, 255};
 +            constexpr Color kSea{46, 115, 153, 255};
@@ -430,8 +434,8 @@ index 6b767fa..fdc2abe 100644
 +            auto drawKeycap = [&](float x, float y, float w, float h, const char *label, bool active = false)
 +            {
 +                const Rectangle r{x, y, w, h};
-+                DrawRectangleRounded(r, 0.32f, 8, active ? kSea : Color{255, 245, 230, 26});
-+                DrawRectangleRoundedLinesEx(r, 0.32f, 8, 1.0f, active ? Color{110, 176, 212, 220} : Color{255, 245, 230, 48});
++                DrawRectangleRounded(r, 0.38f, 8, active ? kSea : Color{62, 59, 54, 240});
++                DrawRectangleRoundedLinesEx(r, 0.38f, 8, 1.0f, active ? Color{110, 176, 212, 230} : Color{112, 106, 98, 190});
 +                const float tw = measureUiText(label, 12.0f);
 +                drawUiText(label, x + (w - tw) * 0.5f, y + (h - 12.0f) * 0.5f, 12.0f, kInk);
 +            };
@@ -439,22 +443,27 @@ index 6b767fa..fdc2abe 100644
 +            auto drawPs2Icon = [](float cx, float cy, int kind)
 +            {
 +                if (kind == 0) // Circle (Red)
-+                    DrawCircleLines(static_cast<int>(cx), static_cast<int>(cy), 5.0f, Color{244, 102, 98, 255});
++                    DrawRing({cx, cy}, 3.6f, 5.2f, 0.0f, 360.0f, 20, Color{244, 102, 98, 255});
 +                else if (kind == 1) // Cross (Blue)
 +                {
 +                    DrawLineEx({cx - 4.0f, cy - 4.0f}, {cx + 4.0f, cy + 4.0f}, 1.8f, Color{112, 178, 255, 255});
 +                    DrawLineEx({cx + 4.0f, cy - 4.0f}, {cx - 4.0f, cy + 4.0f}, 1.8f, Color{112, 178, 255, 255});
 +                }
 +                else if (kind == 2) // Square (Pink)
-+                    DrawRectangleLinesEx({cx - 4.5f, cy - 4.5f, 9.0f, 9.0f}, 1.5f, Color{236, 138, 212, 255});
++                    DrawRectangleLinesEx({cx - 4.5f, cy - 4.5f, 9.0f, 9.0f}, 1.6f, Color{236, 138, 212, 255});
 +                else // Triangle (Green)
-+                    DrawTriangleLines({cx, cy - 5.0f}, {cx - 4.6f, cy + 3.8f}, {cx + 4.6f, cy + 3.8f}, Color{108, 224, 152, 255});
++                {
++                    const Color g{108, 224, 152, 255};
++                    DrawLineEx({cx, cy - 4.8f}, {cx - 4.6f, cy + 3.8f}, 1.6f, g);
++                    DrawLineEx({cx - 4.6f, cy + 3.8f}, {cx + 4.6f, cy + 3.8f}, 1.6f, g);
++                    DrawLineEx({cx + 4.6f, cy + 3.8f}, {cx, cy - 4.8f}, 1.6f, g);
++                }
 +            };
 +
 +            // 1. Minimal bottom-center "Controls [Shift+F5]" pill + clickable 2-column popover (coast.png & controls.png)
 +            if (!showSettingsModal && controlsHudMode != 2)
 +            {
-+                const float pillW = 156.0f;
++                const float pillW = 158.0f;
 +                const float pillH = 28.0f;
 +                const float px = (screenWidth - pillW) * 0.5f;
 +                const float py = screenHeight - pillH - 18.0f;
@@ -466,58 +475,60 @@ index 6b767fa..fdc2abe 100644
 +
 +                if (controlsHudMode == 1)
 +                {
-+                    // Compact 2-column popover directly above the pill (exact match to controls.png: 256 x 136 px)
-+                    const float gw = 256.0f;
++                    // Compact 2-column popover directly above the pill (exact match to controls.png: 260 x 136 px)
++                    const float gw = 260.0f;
 +                    const float gh = 136.0f;
 +                    const float gx = (screenWidth - gw) * 0.5f;
-+                    const float gy = py - gh - 8.0f;
-+                    DrawRectangleRounded({gx + 2.0f, gy + 4.0f, gw, gh}, 0.14f, 10, Color{0, 0, 0, 110});
-+                    DrawRectangleRounded({gx, gy, gw, gh}, 0.14f, 10, kSmoke);
-+                    DrawRectangleRoundedLinesEx({gx, gy, gw, gh}, 0.14f, 10, 1.0f, kLine);
++                    const float gy = py - gh - 10.0f;
++                    DrawRectangleRounded({gx + 2.0f, gy + 5.0f, gw, gh}, 0.18f, 12, Color{0, 0, 0, 110});
++                    DrawRectangleRounded({gx, gy, gw, gh}, 0.18f, 12, kSmoke);
++                    DrawRectangleRoundedLinesEx({gx, gy, gw, gh}, 0.18f, 12, 1.0f, kLine);
 +
 +                    // Row 1: WASD Move | Shift Run
-+                    drawKeycap(gx + 16.0f, gy + 14.0f, 42.0f, 20.0f, "WASD");
-+                    drawUiText("Move", gx + 65.0f, gy + 17.0f, 13.5f, kInk);
-+                    drawKeycap(gx + 140.0f, gy + 14.0f, 38.0f, 20.0f, "Shift");
-+                    drawUiText("Run", gx + 185.0f, gy + 17.0f, 13.5f, kInk);
++                    drawKeycap(gx + 16.0f, gy + 14.0f, 44.0f, 20.0f, "WASD");
++                    drawUiText("Move", gx + 67.0f, gy + 17.0f, 13.5f, kInk);
++                    drawKeycap(gx + 142.0f, gy + 14.0f, 38.0f, 20.0f, "Shift");
++                    drawUiText("Run", gx + 187.0f, gy + 17.0f, 13.5f, kInk);
 +
 +                    // Row 2: O E Interact | X Spc Back
 +                    drawPs2Icon(gx + 22.0f, gy + 50.0f, 0);
 +                    drawKeycap(gx + 34.0f, gy + 40.0f, 22.0f, 20.0f, "E");
 +                    drawUiText("Interact", gx + 63.0f, gy + 43.0f, 13.5f, kInk);
-+                    drawPs2Icon(gx + 146.0f, gy + 50.0f, 1);
-+                    drawKeycap(gx + 158.0f, gy + 40.0f, 30.0f, 20.0f, "Spc");
-+                    drawUiText("Back", gx + 195.0f, gy + 43.0f, 13.5f, kInk);
++                    drawPs2Icon(gx + 148.0f, gy + 50.0f, 1);
++                    drawKeycap(gx + 160.0f, gy + 40.0f, 30.0f, 20.0f, "Spc");
++                    drawUiText("Back", gx + 197.0f, gy + 43.0f, 13.5f, kInk);
 +
 +                    // Row 3: [] F Net | /\ Tab Menu
 +                    drawPs2Icon(gx + 22.0f, gy + 76.0f, 2);
 +                    drawKeycap(gx + 34.0f, gy + 66.0f, 22.0f, 20.0f, "F");
 +                    drawUiText("Net", gx + 63.0f, gy + 69.0f, 13.5f, kInk);
-+                    drawPs2Icon(gx + 146.0f, gy + 76.0f, 3);
-+                    drawKeycap(gx + 158.0f, gy + 66.0f, 30.0f, 20.0f, "Tab");
-+                    drawUiText("Menu", gx + 195.0f, gy + 69.0f, 13.5f, kInk);
++                    drawPs2Icon(gx + 148.0f, gy + 76.0f, 3);
++                    drawKeycap(gx + 160.0f, gy + 66.0f, 30.0f, 20.0f, "Tab");
++                    drawUiText("Menu", gx + 197.0f, gy + 69.0f, 13.5f, kInk);
 +
-+                    // Divider + footer
++                    // Divider + centered "[F5] Hide prompts" footer (exact match to controls.png)
 +                    DrawLine(static_cast<int>(gx + 16.0f), static_cast<int>(gy + 96.0f), static_cast<int>(gx + gw - 16.0f), static_cast<int>(gy + 96.0f), kLine);
-+                    drawKeycap(gx + 22.0f, gy + 105.0f, 24.0f, 20.0f, "F5");
-+                    drawUiText("Hide", gx + 52.0f, gy + 108.0f, 13.0f, kDim);
-+                    drawKeycap(gx + 124.0f, gy + 105.0f, 24.0f, 20.0f, "F9");
-+                    drawUiText("Settings", gx + 154.0f, gy + 108.0f, 13.0f, kDim);
++                    const float hideTxtW = measureUiText("Hide prompts", 13.0f);
++                    const float footW = 24.0f + 8.0f + hideTxtW;
++                    const float fx = gx + (gw - footW) * 0.5f;
++                    drawKeycap(fx, gy + 106.0f, 24.0f, 20.0f, "F5");
++                    drawUiText("Hide prompts", fx + 32.0f, gy + 109.0f, 13.0f, kDim);
 +                }
 +
-+                // Bottom pill itself
-+                DrawRectangleRounded({px + 1.0f, py + 2.0f, pillW, pillH}, 0.5f, 10, Color{0, 0, 0, 100});
-+                DrawRectangleRounded(pillRect, 0.5f, 10, hovered ? Color{34, 31, 27, 236} : kSmoke);
-+                DrawRectangleRoundedLinesEx(pillRect, 0.5f, 10, 1.0f, hovered ? Color{255, 245, 230, 72} : kLine);
++                // True full-capsule bottom pill (roundness=1.0f)
++                DrawRectangleRounded({px + 1.0f, py + 3.0f, pillW, pillH}, 1.0f, 14, Color{0, 0, 0, 100});
++                DrawRectangleRounded(pillRect, 1.0f, 14, hovered ? Color{44, 41, 37, 242} : kSmoke);
++                DrawRectangleRoundedLinesEx(pillRect, 1.0f, 14, 1.0f, hovered ? Color{255, 245, 230, 82} : kLine);
 +                // Minimal gamepad icon
-+                const float icx = px + 17.0f;
++                const float icx = px + 18.0f;
 +                const float icy = py + 14.0f;
-+                DrawRectangleRoundedLinesEx({icx - 6.0f, icy - 4.0f, 12.0f, 8.0f}, 0.45f, 4, 1.2f, kInk);
-+                DrawLine(static_cast<int>(icx - 4.0f), static_cast<int>(icy), static_cast<int>(icx - 1.0f), static_cast<int>(icy), kInk);
-+                DrawLine(static_cast<int>(icx - 2.5f), static_cast<int>(icy - 1.5f), static_cast<int>(icx - 2.5f), static_cast<int>(icy + 1.5f), kInk);
-+                DrawCircle(static_cast<int>(icx + 3.0f), static_cast<int>(icy + 0.5f), 1.0f, kInk);
-+                drawUiText("Controls", px + 30.0f, py + 7.5f, 13.0f, kInk);
-+                drawKeycap(px + 88.0f, py + 4.0f, 58.0f, 20.0f, "Shift+F5", controlsHudMode == 1);
++                DrawRectangleRoundedLinesEx({icx - 6.5f, icy - 4.0f, 13.0f, 8.0f}, 0.55f, 6, 1.2f, kInk);
++                DrawLine(static_cast<int>(icx - 4.5f), static_cast<int>(icy), static_cast<int>(icx - 1.5f), static_cast<int>(icy), kInk);
++                DrawLine(static_cast<int>(icx - 3.0f), static_cast<int>(icy - 1.5f), static_cast<int>(icx - 3.0f), static_cast<int>(icy + 1.5f), kInk);
++                DrawCircle(static_cast<int>(icx + 2.5f), static_cast<int>(icy + 0.5f), 1.0f, kInk);
++                DrawCircle(static_cast<int>(icx + 4.5f), static_cast<int>(icy - 1.0f), 1.0f, kInk);
++                drawUiText("Controls", px + 32.0f, py + 7.5f, 13.0f, kInk);
++                drawKeycap(px + 90.0f, py + 4.0f, 58.0f, 20.0f, "Shift+F5", controlsHudMode == 1);
 +            }
 +
 +            // 2. Optional micro Performance Pill (F7, off by default)
@@ -529,8 +540,8 @@ index 6b767fa..fdc2abe 100644
 +                else
 +                    std::snprintf(perfBuf, sizeof(perfBuf), "%.1f f/s", perfGuestFps);
 +                const float pw = measureUiText(perfBuf, 13.0f) + 34.0f;
-+                DrawRectangleRounded({18.0f, 18.0f, pw, 26.0f}, 0.5f, 10, kSmoke);
-+                DrawRectangleRoundedLinesEx({18.0f, 18.0f, pw, 26.0f}, 0.5f, 10, 1.0f, kLine);
++                DrawRectangleRounded({18.0f, 18.0f, pw, 26.0f}, 1.0f, 12, kSmoke);
++                DrawRectangleRoundedLinesEx({18.0f, 18.0f, pw, 26.0f}, 1.0f, 12, 1.0f, kLine);
 +                DrawCircle(31, 31, 3.2f, perfGuestFps >= 58.0 ? kSage : Color{216, 155, 52, 255});
 +                drawUiText(perfBuf, 41.0f, 24.5f, 13.0f, kInk);
 +            }
@@ -540,8 +551,8 @@ index 6b767fa..fdc2abe 100644
 +            {
 +                const float tw = measureUiText(hudToast.c_str(), 13.5f) + 42.0f;
 +                const float ty = screenHeight - 48.0f;
-+                DrawRectangleRounded({18.0f, ty, tw, 30.0f}, 0.5f, 10, kSmoke);
-+                DrawRectangleRoundedLinesEx({18.0f, ty, tw, 30.0f}, 0.5f, 10, 1.0f, kLine);
++                DrawRectangleRounded({18.0f, ty, tw, 30.0f}, 1.0f, 14, kSmoke);
++                DrawRectangleRoundedLinesEx({18.0f, ty, tw, 30.0f}, 1.0f, 14, 1.0f, kLine);
 +                // Minimal layers glyph
 +                DrawTriangleLines({32.0f, ty + 10.0f}, {26.0f, ty + 14.0f}, {38.0f, ty + 14.0f}, Color{209, 195, 166, 255});
 +                DrawLine(27, static_cast<int>(ty + 17.0f), 37, static_cast<int>(ty + 17.0f), Color{209, 195, 166, 255});
@@ -838,7 +849,7 @@ index 6b767fa..fdc2abe 100644
          uint8_t pad[32];
          if (m_padBackend.readState(0, 0, pad, sizeof(pad)))
              m_iopSubsystem->setPadState({pad[2], pad[3], pad[4], pad[5], pad[6], pad[7]});
-@@ -2680,6 +3416,19 @@ void PS2Runtime::run()
+@@ -2680,6 +3424,19 @@ void PS2Runtime::run()
          m_debugUiInitialized = false;
      }
      UnloadTexture(frameTex);
