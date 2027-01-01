@@ -24,6 +24,7 @@ if not defined ISO (
     exit /b 1
 )
 
+if not defined PS2X_WINDOW_TITLE set "PS2X_WINDOW_TITLE=Boku no Natsuyasumi 2"
 if not defined PS2X_GS_ASYNC set "PS2X_GS_ASYNC=1"
 if not defined PS2X_LOOP_CARRY set "PS2X_LOOP_CARRY=off"
 if not defined PS2X_DEFER_NO_DUE_CLOCK set "PS2X_DEFER_NO_DUE_CLOCK=0"

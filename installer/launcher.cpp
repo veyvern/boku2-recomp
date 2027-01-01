@@ -618,12 +618,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
         return 1;
     }
 
+    bool forceSetup = false;
     std::wstring iso;
     if (lpCmdLine && lpCmdLine[0] != L'\0')
     {
         iso = lpCmdLine;
         while (!iso.empty() && (iso.front() == L' ' || iso.front() == L'"')) iso.erase(iso.begin());
         while (!iso.empty() && (iso.back() == L' ' || iso.back() == L'"')) iso.pop_back();
+        if (iso == L"--setup" || iso == L"/setup")
+        {
+            forceSetup = true;
+            iso.clear();
+        }
     }
     if (iso.empty())
     {
@@ -652,11 +658,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
 
     const std::wstring elfPath = dir + L"\\SCPS_150.26";
     const bool hasElf = (GetFileAttributesW(elfPath.c_str()) != INVALID_FILE_ATTRIBUTES);
-    if (iso.empty() || !hasElf)
+    if (forceSetup || iso.empty() || !hasElf)
     {
         if (!runFirstRunSetupDialog(hInst, dir, iso))
             return 0;
     }
+
+    setEnvIfUnset(L"PS2X_WINDOW_TITLE", L"Boku no Natsuyasumi 2");
 
     setEnvIfUnset(L"PS2X_GS_ASYNC", L"1");
     setEnvIfUnset(L"PS2X_LOOP_CARRY", L"off");
